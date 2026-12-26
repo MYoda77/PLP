@@ -3,7 +3,8 @@ const main = document.getElementById("main");
 const LEVELS = [
   { n: 1, id: "beginner", name: "Beginner", title: "Learn Python by writing it" },
   { n: 2, id: "advanced-beginner", name: "Advanced beginner", title: "Build things that last" },
-  { n: 3, id: "intermediate", name: "Intermediate", title: "Build things for other people" }
+  { n: 3, id: "intermediate", name: "Intermediate", title: "Build things for other people" },
+  { n: 4, id: "advanced", name: "Advanced", title: "Find answers in data" }
 ].map(v => { const all = COURSE.filter(l => (l.level || 1) === v.n); return { ...v, all, path: all.filter(l => !l.shelf), shelf: all.filter(l => l.shelf) }; });
 const levelOf = l => LEVELS[(l.level || 1) - 1];
 const number = l => levelOf(l).path.filter(x => !x.project && !x.test).indexOf(l) + 1;
@@ -167,7 +168,7 @@ const lab = (box, { id, label, starter, lesson, ex, files = ex?.files }) => {
     const wait = () => { if (mine === turn && Python.state === "loading") out.innerHTML = `<p class="soft" style="margin:0">${loadingText()}</p>`; };
     Python.listeners.add(wait); Python.start(); wait();
     if (Python.state === "ready" && !inputs.length) out.innerHTML = `<p class="soft" style="margin:0">Running…</p>`;
-    const r = await Python.run({ mode, src, inputs, seed, checks: mode === "check" ? ex.checks : null, files, waiting: () => { if (mine === turn) out.innerHTML = `<p class="soft" style="margin:0">Fetching the packages this needs. That happens once per visit.</p>`; } });
+    const r = await Python.run({ mode, src, inputs, seed, checks: mode === "check" ? ex.checks : null, files, waiting: () => { if (mine === turn) out.innerHTML = `<p class="soft" style="margin:0">Fetching the packages this needs. That happens once per visit, and can take a while for the large ones.</p>`; } });
     Python.listeners.delete(wait);
     if (mine !== turn || !box.isConnected) return;
     busy(false);
@@ -196,7 +197,7 @@ const lab = (box, { id, label, starter, lesson, ex, files = ex?.files }) => {
       f.onsubmit = e => { e.preventDefault(); start(mode, [...inputs, f.firstChild.value], seed); };
       out.append(f); f.firstChild.focus({ preventScroll: true });
     }
-    for (const [n, svg] of r.pictures || []) { const f = document.createElement("figure"); f.innerHTML = `<img alt="The picture in ${esc(n)}"><figcaption class="soft">${esc(n)}</figcaption>`; f.firstChild.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg); out.append(f); }
+    for (const [n, svg] of r.pictures || []) { const f = document.createElement("figure"); f.innerHTML = `<img alt="The picture in ${esc(n)}"><figcaption class="soft">${esc(n)}</figcaption>`; f.firstChild.src = svg.includes("<") ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) : "data:image/png;base64," + svg; out.append(f); }
     if (r.site) siteBrowser(out, id, e => ed.bad(e));
     if (r.cut === "output") out.insertAdjacentHTML("beforeend", `<p class="err">Stopped: too much output.</p><p>Is there a loop that never ends?</p>`);
     if (r.error) {
@@ -466,7 +467,7 @@ const helper = (box, button, context) => {
 (async () => { try { sample = await window.claude?.use("sample") || null; } catch {} if (sample) document.querySelectorAll('[data-a="ask"]').forEach(b => b.hidden = false); })();
 
 const playPage = () => {
-  main.innerHTML = `<div class="lede"><div class="wrap"><h1>Playground</h1><p>Try anything. Your code is saved as you type.</p></div></div><div class="wrap"><div id="play"></div><p class="soft" style="margin-top:16px">The standard library, Flask and pytest work. Web requests do not, <code>time.sleep()</code> does not wait, and files last only for one run. Press Ctrl or Command with Enter to run.</p></div>`;
+  main.innerHTML = `<div class="lede"><div class="wrap"><h1>Playground</h1><p>Try anything. Your code is saved as you type.</p></div></div><div class="wrap"><div id="play"></div><p class="soft" style="margin-top:16px">The standard library, NumPy, pandas, Matplotlib, seaborn, SciPy, scikit-learn, Beautiful Soup, Flask and pytest work. The first use of a big library takes a moment to load. Web requests do not work, <code>time.sleep()</code> does not really wait, and files last only for one run. Press Ctrl or Command with Enter to run.</p></div>`;
   lab(main.querySelector("#play"), { id: "playground", label: "Playground code", starter: `import random
 
 names = ["Ada", "Grace", "Alan"]

@@ -1,9 +1,10 @@
 // A small pretend Git for the practice terminal. It keeps files, a staging area, commits, branches and one remote.
 // Setup: { files: {name: text}, commits: ["message", ...] or null for no repository, remote: ["message", ...],
 //          story: ["git switch -c idea", ...]   commands that have run before the learner arrives,
+//          upstream: ["message", ...]   the project that this one was forked from, with commits that you do not have,
 //          review: { who, wants: "file", ask: "text" }   a teammate who approves a pull request once that file is in it }
 class Git {
-  constructor({ files = {}, commits = null, remote = null, story = [], review = null } = {}) {
+  constructor({ files = {}, commits = null, remote = null, story = [], review = null, upstream = null } = {}) {
     this.work = { ...files }; this.index = {}; this.commits = {}; this.branches = {}; this.head = "main";
     this.repo = false; this.remote = null; this.n = 0; this.seen = {}; this.clones = remote && !commits ? remote : null;
     this.merging = null; this.pr = null; this.review = review;
@@ -15,6 +16,7 @@ class Git {
         for (const m of remote) this.remote.main = this.team(m, this.remote.main);
       }
     }
+    if (upstream) { let c = this.tip(); for (const m of upstream) c = this.team(m, c); this.far = { main: c, url: null, seen: null }; }
     story.forEach(c => this.run(c));
   }
   id() { this.n++; let h = 2166136261; for (const c of "commit" + this.n) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h = Math.imul(h ^ (h >>> 15), 2246822507) ^ (h >>> 13); return (h >>> 0).toString(16).padStart(8, "0").slice(0, 7); }
@@ -55,7 +57,7 @@ class Git {
       this.work[to[3]] = (to[2] === ">>" ? this.work[to[3]] || "" : "") + text;
       return "";
     }
-    if (cmd === "help") return "Here you can use: ls, cat FILE, rm FILE, echo \"text\" >> FILE, and git with\ninit, clone, status, add, restore, commit, log, diff, branch, switch, merge, remote, push, pull.\nThe tool from GitHub works too: gh pr create, gh pr view, gh pr merge.";
+    if (cmd === "help") return "Here you can use: ls, cat FILE, rm FILE, echo \"text\" >> FILE, and git with\ninit, clone, status, add, restore, commit, log, diff, branch, switch, merge, remote, fetch, push, pull.\nThe tool from GitHub works too: gh pr create, gh pr view, gh pr merge.";
     return `${cmd}: command not found. Type help to see what works here.`;
   }
   git([sub, ...a]) {
@@ -119,7 +121,7 @@ class Git {
   }
   do_log(a) {
     if (!this.tip()) return `fatal: your current branch '${this.head}' does not have any commits yet`;
-    const tag = c => { const t = Object.keys(this.branches).filter(b => this.branches[b] === c).map(b => b === this.head ? "HEAD -> " + b : b); for (const b in this.seen) if (this.seen[b] === c) t.push("origin/" + b); return t.length ? ` (${t.join(", ")})` : ""; };
+    const tag = c => { const t = Object.keys(this.branches).filter(b => this.branches[b] === c).map(b => b === this.head ? "HEAD -> " + b : b); for (const b in this.seen) if (this.seen[b] === c) t.push("origin/" + b); if (this.far?.seen === c) t.push("upstream/main"); return t.length ? ` (${t.join(", ")})` : ""; };
     const list = this.past(this.tip()).map(c => this.commits[c]);
     return list.map(c => a.includes("--oneline") ? `${c.id}${tag(c.id)} ${c.msg}` : `commit ${c.id}${tag(c.id)}\n\n    ${c.msg}\n`).join("\n").trimEnd();
   }
@@ -190,13 +192,15 @@ class Git {
   do_merge(a) {
     if (a[0] === "--abort") { if (!this.merging) return "fatal: there is no merge to abort"; this.merging = null; this.index = { ...this.tree() }; Object.assign(this.work, this.index); return ""; }
     if (this.merging) return "error: you are in the middle of a merge already.";
-    if (!this.branches[a[0]]) return `merge: ${a[0] || ""} - not something we can merge`;
+    const from = this.branches[a[0]] || (a[0] === "upstream/main" ? this.far?.seen : a[0]?.startsWith("origin/") ? this.seen[a[0].slice(7)] : null);
+    if (!from) return `merge: ${a[0] || ""} - not something we can merge`;
     const c = this.changes(); if (c.staged.length || c.unstaged.length) return "error: commit your changes before you merge.";
-    return this.join(this.branches[a[0]], `Merge branch '${a[0]}'`);
+    return this.join(from, `Merge branch '${a[0]}'`);
   }
   do_remote(a) {
+    if (a[0] === "add" && a[1] === "upstream" && this.far) { if (!a[2]) return "Usage: git remote add upstream ADDRESS"; if (this.far.url) return "error: remote upstream already exists."; this.far.url = a[2]; return ""; }
     if (a[0] === "add") { if (this.remote) return "error: remote origin already exists."; if (a[1] !== "origin" || !a[2]) return "Usage here: git remote add origin ADDRESS"; this.remote = { url: a[2] }; return ""; }
-    return this.remote ? a[0] === "-v" ? `origin  ${this.remote.url} (fetch)\norigin  ${this.remote.url} (push)` : "origin" : "";
+    return this.remote ? a[0] === "-v" ? `origin  ${this.remote.url} (fetch)\norigin  ${this.remote.url} (push)${this.far?.url ? `\nupstream  ${this.far.url} (fetch)` : ""}` : "origin" + (this.far?.url ? "\nupstream" : "") : "";
   }
   do_push(a) {
     if (!this.remote) return "fatal: no remote yet. Add one with git remote add origin ADDRESS";
@@ -207,6 +211,12 @@ class Git {
     if (there === this.branches[b]) { this.seen[b] = there; return "Everything up-to-date"; }
     if (there && !this.past(this.branches[b]).includes(there)) return "! [rejected] The remote has commits that you do not have.\nhint: run git pull first, then push again.";
     this.remote[b] = this.seen[b] = this.branches[b]; return `To ${this.remote.url}\n   ${b} -> ${b}`;
+  }
+  do_fetch(a) {
+    if (a[0] === "upstream") { if (!this.far?.url) return "fatal: 'upstream' does not appear to be a git repository. Add it with git remote add upstream ADDRESS"; this.far.seen = this.far.main; return `From ${this.far.url}\n   main -> upstream/main`; }
+    if (!this.remote) return "fatal: no remote yet.";
+    for (const b in this.remote) if (b !== "url") this.seen[b] = this.remote[b];
+    return "";
   }
   gh([what, sub, ...a]) {
     if (what !== "pr") return "Here, gh knows: gh pr create --title \"...\", gh pr view, gh pr merge.";

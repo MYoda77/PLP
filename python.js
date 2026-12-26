@@ -4,7 +4,106 @@ const PYODIDE = new URL("pyodide/", document.baseURI).href;   // Pyodide 314.0.7
 const HARNESS = String.raw`
 import importlib, types, contextlib, sys, io, json, os, random, shutil, tempfile, traceback, builtins, time, re
 FILE = "<your code>"
-time.sleep = lambda s=0: None   # waiting would only freeze the lesson
+
+# ---------- a clock that can jump ----------
+# Waiting would only freeze the lesson, so sleep() moves the clock forward instead. Programs still see the right times,
+# also when they wait for several things at once: asyncio and threads below use the same clock.
+SKIPPED = 0.0
+def _jumping(real): return lambda: real() + SKIPPED
+for _n in ("time", "monotonic", "perf_counter"): setattr(time, _n, _jumping(getattr(time, _n)))
+def _sleep(seconds=0):
+    global SKIPPED
+    if seconds < 0: raise ValueError("sleep length must be non-negative")
+    SKIPPED += seconds
+time.sleep = _sleep
+
+def jump_to(moment):
+    """Go to a moment on the skipped clock, but never back."""
+    global SKIPPED
+    SKIPPED = max(SKIPPED, moment)
+
+def aside(work):
+    """Do the work at once, but give the time that it slept back. Returns (result, error, when it would be done)."""
+    global SKIPPED
+    start, result, error = SKIPPED, None, None
+    try: result = work()
+    except Exception as e: error = e
+    done, SKIPPED = SKIPPED, start
+    return result, error, done
+
+def virtual_time():
+    """This build of Python has no threads, and asyncio.run needs a browser feature that is not everywhere.
+    These stand-ins behave the same for programs that wait, which is what the lessons are about."""
+    import asyncio, asyncio.base_events, threading, concurrent.futures as cf, concurrent.futures.thread as cft, contextvars, sys as _sys
+
+    class Never: 
+        def select(self, timeout=None):
+            if timeout is None: raise RuntimeError("the program waits for something that never comes")
+            jump_to(SKIPPED + max(0, timeout)); return []
+        def close(self): pass
+    class Loop(asyncio.BaseEventLoop):
+        def __init__(self): super().__init__(); self._selector = Never()
+        def _process_events(self, events): pass
+        def _write_to_self(self): pass
+        def time(self): return time.monotonic()
+        def run_in_executor(self, executor, work, *args):
+            result, error, done = aside(lambda: contextvars.copy_context().run(work, *args))
+            later = self.create_future()
+            def finish():
+                if not later.done(): later.set_exception(error) if error else later.set_result(result)
+            self.call_later(max(0, done - SKIPPED), finish)
+            return later
+    def run(main, *, debug=None, loop_factory=None):
+        outer = asyncio.events._get_running_loop()      # the loop of the page itself
+        if outer and isinstance(outer, Loop): main.close(); raise RuntimeError("asyncio.run() cannot be called from a running event loop")
+        asyncio.events._set_running_loop(None)
+        try:
+            with asyncio.Runner(debug=debug, loop_factory=loop_factory or Loop) as runner: return runner.run(main)
+        finally: asyncio.events._set_running_loop(outer)
+    asyncio.run = run
+    asyncio.new_event_loop = Loop
+
+    def start(self):
+        if getattr(self, "_done_at", None) is not None: raise RuntimeError("threads can only be started once")
+        _, error, self._done_at = aside(self.run)
+        if error: print(f"Exception in thread {self.name}: {type(error).__name__}: {error}", file=_sys.stderr)
+    def join(self, timeout=None):
+        if getattr(self, "_done_at", None) is None: raise RuntimeError("cannot join thread before it is started")
+        jump_to(self._done_at)
+    threading.Thread.start, threading.Thread.join = start, join
+    threading.Thread.is_alive = lambda self: (getattr(self, "_done_at", None) or 0) > SKIPPED
+
+    class Future(cf.Future):
+        _done_at = 0.0
+        def result(self, timeout=None): jump_to(self._done_at); return super().result(timeout)
+        def exception(self, timeout=None): jump_to(self._done_at); return super().exception(timeout)
+    class Pool(cf.Executor):
+        def __init__(self, max_workers=None, thread_name_prefix="", initializer=None, initargs=()):
+            if max_workers is not None and max_workers <= 0: raise ValueError("max_workers must be greater than 0")
+            self._free, self._all, self._closed = [SKIPPED] * (max_workers or 8), [], False
+        def submit(self, fn, /, *args, **kwargs):
+            global SKIPPED
+            if self._closed: raise RuntimeError("cannot schedule new futures after shutdown")
+            now, i = SKIPPED, self._free.index(min(self._free))
+            SKIPPED = max(now, self._free[i])
+            result, error, done = aside(lambda: fn(*args, **kwargs))
+            SKIPPED, self._free[i] = now, done
+            f = Future(); f._done_at = done; self._all.append(f)
+            f.set_exception(error) if error else f.set_result(result)
+            return f
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            self._closed = True
+            if wait: jump_to(max(self._free))
+    def as_completed(futures, timeout=None):
+        for f in sorted(set(futures), key=lambda f: f._done_at): jump_to(f._done_at); yield f
+    def wait(futures, timeout=None, return_when="ALL_COMPLETED"):
+        futures = set(futures); times = [f._done_at for f in futures] or [0]
+        jump_to(min(times) if return_when == "FIRST_COMPLETED" else max(times))
+        done = {f for f in futures if f._done_at <= SKIPPED}
+        return cf.DoneAndNotDoneFutures(done, futures - done)
+    cf.ThreadPoolExecutor = cft.ThreadPoolExecutor = Pool
+    cf.as_completed, cf.wait = as_completed, wait
+virtual_time()
 LIMIT = 40000
 
 class NeedInput(BaseException): pass
@@ -24,7 +123,7 @@ TIPS = {
  "AttributeError": "That value has no such method. Check its type and the spelling.",
  "UnboundLocalError": "Inside a function, this name was used before it was given a value.",
  "RecursionError": "A function kept calling itself without stopping.",
- "ModuleNotFoundError": "That module is not available here. The standard library, Flask and pytest are.",
+ "ModuleNotFoundError": "That module is not available here. The standard library is, and so are Flask, pytest, NumPy, pandas, Matplotlib, seaborn, SciPy, scikit-learn and Beautiful Soup.",
  "OperationalError": "The database could not run this SQL. Look for a typo, or a table or column that does not exist.",
  "IntegrityError": "The database refused this, because it breaks a rule of the table, such as UNIQUE or NOT NULL.",
  "TemplateNotFound": "Flask looks for templates in the folder templates. Check the name.",
@@ -35,6 +134,7 @@ TIPS = {
 }
 
 class IO:
+    encoding = "utf-8"
     def __init__(self, inputs, on_need=None):
         self.inputs, self.used, self.parts, self.size = list(inputs), 0, [], 0
         self.prompt, self.need, self.on_need = "", False, on_need
@@ -112,7 +212,12 @@ def put(box, files):
 SITE_PACKAGES = "/packages"
 
 def unpack(text):
-    for f in json.loads(text):
+    found = json.loads(text)
+    if "zip" in found:                     # packages with compiled code
+        import base64, zipfile
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(found["zip"]))) as z: z.extractall(SITE_PACKAGES)
+        found = []
+    for f in found:
         path = os.path.join(SITE_PACKAGES, f["path"])
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as out: out.write(f["text"])
@@ -132,6 +237,32 @@ def pbkdf2(name, password, salt, rounds, dklen=None):
         out += total.to_bytes(size, "big")
     return out[:dklen or size]
 
+SHOWN = []       # the figures that plt.show() was called for
+
+def ready_charts():
+    os.environ["MPLBACKEND"] = "svg"; os.environ["MPLCONFIGDIR"] = "/tmp/matplotlib"
+    import matplotlib, warnings
+    matplotlib.use("svg")
+    warnings.filterwarnings("ignore", category=matplotlib.MatplotlibDeprecationWarning)
+    import matplotlib.pyplot as plt
+    def show(*a, **k):
+        for n in plt.get_fignums():
+            f = plt.figure(n)
+            if f not in SHOWN: SHOWN.append(f)
+            plt.close(f)
+    plt.show = show
+
+def figures():
+    """Every figure of the program that just ran, also when it forgot plt.show()."""
+    if "matplotlib.pyplot" not in sys.modules: return []
+    sys.modules["matplotlib.pyplot"].show()
+    found = SHOWN[:]; SHOWN.clear()
+    return found
+
+def fresh_charts():
+    if "matplotlib.pyplot" in sys.modules:
+        plt = sys.modules["matplotlib.pyplot"]; plt.close("all"); SHOWN.clear(); plt.rcdefaults(); plt.switch_backend("svg")
+
 def warm(names):
     """Import the slow ones now, so that this does not count as the learner's time."""
     for n in json.loads(names):
@@ -145,6 +276,13 @@ def warm(names):
                 safe.DEFAULT_PBKDF2_ITERATIONS = 1000
                 safe.generate_password_hash.__defaults__ = ("pbkdf2:sha256", 16)
         if n == "pytest": import pytest
+        if n == "numpy": import numpy
+        if n == "pandas": import pandas
+        if n == "charts": ready_charts()
+        if n == "learn":
+            import warnings
+            warnings.filterwarnings("ignore", module="threadpoolctl")
+            import scipy.stats, sklearn.linear_model, sklearn.model_selection
         if n == "style": import pyflakes.checker, pycodestyle, black
 
 def run_tests(src, box, extra=""):
@@ -230,6 +368,9 @@ def browse(method, path, form):
 
 def execute(src, io_, box, seed=0, name="__main__", steps=None):
     """Run src with io_ as its screen and keyboard. Returns (namespace, exception or None)."""
+    global SKIPPED
+    SKIPPED = 0.0; fresh_charts()
+    if "numpy" in sys.modules: sys.modules["numpy"].random.seed(seed)
     module = types.ModuleType(name)           # a real module, so that unittest.main() and the like can find it
     ns = module.__dict__; ns["__builtins__"] = builtins
     keep = sys.modules.get(name); sys.modules[name] = module
@@ -267,13 +408,21 @@ def execute(src, io_, box, seed=0, name="__main__", steps=None):
     return ns, err
 
 def pictures(box):
-    """The .svg files that a program wrote, so that the page can show them."""
+    """The charts that a program drew and the .svg and .png files that it wrote, so that the page can show them."""
+    import base64
     found = []
+    def add(name, data): 
+        if len(found) < 6: found.append([name, data if isinstance(data, str) else base64.b64encode(data).decode()])
+    for i, f in enumerate(figures()):
+        out = io.StringIO(); f.savefig(out, format="svg", bbox_inches="tight")
+        if len(out.getvalue()) < 400000: add(f"Chart {i + 1}", out.getvalue())
+        else: big = io.BytesIO(); f.savefig(big, format="png", dpi=130, bbox_inches="tight"); add(f"Chart {i + 1}", big.getvalue())
     for folder, _, names in os.walk(box):
         for n in sorted(names):
             path = os.path.join(folder, n)
-            if n.endswith(".svg") and os.path.getsize(path) < 300000 and len(found) < 4:
-                with open(path, encoding="utf-8", errors="replace") as f: found.append([os.path.relpath(path, box), f.read()])
+            if n.endswith((".svg", ".png")) and os.path.getsize(path) < 2000000:
+                with open(path, "rb") as f: data = f.read()
+                add(os.path.relpath(path, box), data.decode("utf-8", "replace") if n.endswith(".svg") else data)
     return found
 
 def go(src, inputs, seed, mode, on_need, files="{}"):
@@ -332,17 +481,22 @@ def check(src, checks, files="{}"):
         ns, err = execute(s, io_, box, name="__main__" if main else "lesson")
         fail_if(io_, err, "Your program")
         r = Result(); r.vars, r.out, r.printed = ns, io_.text(), io_.text("o")
+        r.took = SKIPPED                       # how long it slept or waited, in seconds
+        r.axes = [a for f in figures() for a in f.axes]
         def call(fn, *args, inputs=()):
             f = ns.get(fn)
             if not callable(f): raise CheckFail(f"I could not find a function called {fn}.")
+            global SKIPPED
             io2, old, err, c = IO(inputs), (sys.stdout, builtins.input), None, Result()
             sys.stdout, builtins.input = io2, io2.input
+            SKIPPED = 0.0; fresh_charts()
             try:
                 with inside(box): c.value = f(*args)
             except (Exception, NeedInput, TooMuch) as e: err = e
             finally: sys.stdout, builtins.input = old
             fail_if(io2, err, f"{fn}({', '.join(map(repr, args))})")
-            c.out = io2.text("o")
+            c.out, c.took = io2.text("o"), SKIPPED
+            c.axes = [a for f in figures() for a in f.axes]
             return c
         r.call = call
         def web():
@@ -440,12 +594,13 @@ onmessage = async ({ data: d }) => {
 };`;
 
 // Which packages a job needs. They are fetched the first time only, because most lessons do without.
+const USES = { flask: "flask|werkzeug|jinja2|markupsafe", numpy: "numpy|pandas|matplotlib|seaborn|scipy|sklearn", pandas: "pandas|seaborn", charts: "matplotlib|seaborn", learn: "scipy|sklearn", soup: "bs4", pytest: "pytest" };
 const packsFor = ({ mode, src = "", files, checks }) => {
-  const py = [src, ...Object.entries(files || {}).filter(([n]) => n.endsWith(".py")).map(f => f[1])].join("\n"), tests = JSON.stringify(checks || []);
-  const uses = names => new RegExp(`^\\s*(import|from)\\s+(${names})\\b`, "m").test(py);
-  const packs = [];
-  if (mode === "browse" || uses("flask|werkzeug|jinja2|markupsafe")) packs.push("flask");
-  if (uses("pytest") || /\btests\(/.test(tests)) packs.push("pytest");
+  const tests = (checks || []).map(c => c[1]).join("\n");
+  const py = [src, tests, ...Object.entries(files || {}).filter(([n]) => n.endsWith(".py")).map(f => f[1])].join("\n");
+  const packs = Object.keys(USES).filter(k => new RegExp(`^\\s*(import|from)\\s+(${USES[k]})\\b`, "m").test(py));
+  if (mode === "browse" && !packs.includes("flask")) packs.push("flask");
+  if (/\btests\(/.test(tests) && !packs.includes("pytest")) packs.push("pytest");
   if (mode === "lint" || mode === "format" || /\blint\(/.test(tests)) packs.push("style");
   return packs.length ? ["shared", ...packs] : [];
 };
