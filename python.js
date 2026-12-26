@@ -2,7 +2,7 @@
 const PYODIDE = new URL("pyodide/", document.baseURI).href;   // Pyodide 314.0.7, kept beside the page
 
 const HARNESS = String.raw`
-import sys, io, json, os, random, shutil, tempfile, traceback, builtins, time, re
+import importlib, types, contextlib, sys, io, json, os, random, shutil, tempfile, traceback, builtins, time, re
 FILE = "<your code>"
 time.sleep = lambda s=0: None   # waiting would only freeze the lesson
 LIMIT = 40000
@@ -79,9 +79,24 @@ def show(v, depth=0):
     if t in ("list", "tuple"): return {"t": t, "items": [short(x) for x in v[:24]], "more": max(0, len(v) - 24)}
     if t == "dict": return {"t": t, "pairs": [[short(k), short(x)] for k, x in list(v.items())[:24]], "more": max(0, len(v) - 24)}
     if t == "function": return {"t": t, "v": v.__name__ + "()"}
+    if isinstance(v, type): return {"t": "class", "v": v.__name__}
+    if type(v).__module__ in ("__main__", "lesson") and hasattr(v, "__dict__"):   # an object of the learner's own class
+        return {"t": t, "pairs": [[k, short(x)] for k, x in list(vars(v).items())[:24]], "more": max(0, len(vars(v)) - 24)}
     return {"t": t, "v": short(v)}
 
 def names(d): return {k: show(v) for k, v in list(d.items()) if not k.startswith("__") and type(v).__name__ != "module"}
+
+@contextlib.contextmanager
+def inside(box):
+    """Work in the folder, and let programs import the .py files in it."""
+    here, path, argv, before = os.getcwd(), sys.path[:], sys.argv, set(sys.modules)
+    os.chdir(box); sys.path.insert(0, box); sys.argv = ["program.py"]; sys.dont_write_bytecode = True
+    importlib.invalidate_caches()
+    try: yield
+    finally:
+        os.chdir(here); sys.path[:] = path; sys.argv = argv
+        for n in set(sys.modules) - before:
+            if str(getattr(sys.modules[n], "__file__", "") or "").startswith(box): del sys.modules[n]
 
 def put(box, files):
     for name, text in (files or {}).items():
@@ -89,36 +104,39 @@ def put(box, files):
 
 def execute(src, io_, box, seed=0, name="__main__", steps=None):
     """Run src with io_ as its screen and keyboard. Returns (namespace, exception or None)."""
-    ns = {"__name__": name, "__builtins__": builtins}
+    module = types.ModuleType(name)           # a real module, so that unittest.main() and the like can find it
+    ns = module.__dict__; ns["__builtins__"] = builtins
+    keep = sys.modules.get(name); sys.modules[name] = module
     random.seed(seed)
-    here = os.getcwd()
     old = sys.stdout, sys.stderr, builtins.input
     sys.stdout = sys.stderr = io_
     builtins.input = io_.input
-    os.chdir(box)
     def tracer(frame, event, arg):
         if frame.f_code.co_filename != FILE: return None
         if frame.f_code.co_name.startswith("<") and frame.f_code.co_name != "<module>": return None
-        if event in ("line", "return") and not (event == "return" and frame.f_code.co_name == "<module>"):
+        body = not frame.f_code.co_flags & 2           # the top level, or the body of a class
+        if event == "line" or event == "return" and not body:
             if len(steps) >= 500: raise Enough()
             stack, f = [], frame
             while f:
                 if f.f_code.co_filename == FILE: stack.append(f)
                 f = f.f_back
-            scopes = [["Program" if s.f_code.co_name == "<module>" else s.f_code.co_name + "()", names(s.f_locals)] for s in reversed(stack)]
+            scopes = [["Program" if s.f_code.co_name == "<module>" else ("class " + s.f_code.co_name if not s.f_code.co_flags & 2 else s.f_code.co_name + "()"), names(s.f_locals)] for s in reversed(stack)]
             steps.append({"line": frame.f_lineno, "ret": show(arg) if event == "return" else None, "scopes": scopes, "out": io_.dump()})
         return tracer
     err = None
     try:
         code = compile(src, FILE, "exec")
-        if steps is not None: sys.settrace(tracer)
-        exec(code, ns)
+        with inside(box):
+            if steps is not None: sys.settrace(tracer)
+            try: exec(code, ns)
+            finally: sys.settrace(None)
     except (Exception, SystemExit, KeyboardInterrupt, NeedInput, Enough, TooMuch) as e:
         err = e
     finally:
-        sys.settrace(None)
+        if keep is None: sys.modules.pop(name, None)
+        else: sys.modules[name] = keep
         sys.stdout, sys.stderr, builtins.input = old
-        os.chdir(here)
     if isinstance(err, SystemExit): err = None
     return ns, err
 
@@ -170,10 +188,10 @@ def check(src, checks, files="{}"):
             if not callable(f): raise CheckFail(f"I could not find a function called {fn}.")
             io2, old, err, c = IO(inputs), (sys.stdout, builtins.input), None, Result()
             sys.stdout, builtins.input = io2, io2.input
-            here = os.getcwd(); os.chdir(box)
-            try: c.value = f(*args)
+            try:
+                with inside(box): c.value = f(*args)
             except (Exception, NeedInput, TooMuch) as e: err = e
-            finally: sys.stdout, builtins.input = old; os.chdir(here)
+            finally: sys.stdout, builtins.input = old
             fail_if(io2, err, f"{fn}({', '.join(map(repr, args))})")
             c.out = io2.text("o")
             return c
@@ -183,7 +201,7 @@ def check(src, checks, files="{}"):
     for label, code in json.loads(checks):
         box = tempfile.mkdtemp(); put(box, given)
         try:
-            exec(code, {"run": run, "read": read, "source": src})
+            exec(code, {"run": run, "read": read, "source": src, "folder": box})
             results.append([label, True, ""])
         except (CheckFail, AssertionError) as e: results.append([label, False, str(e)])
         except Exception as e: results.append([label, False, f"The check could not finish: {type(e).__name__}: {e}"])

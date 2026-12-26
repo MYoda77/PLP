@@ -618,7 +618,6 @@ assert r.value == 1, f"cat should not count as a guess. play returned {r.value!r
 
 // The rest of the plan, from the original documents. Shown on the roadmap.
 const ROADMAP = [
-  { level: "Advanced beginner", topics: ["Classes and objects", "Inheritance", "Libraries and APIs", "Scripting and automation", "pip", "Git and GitHub"] },
   { level: "Intermediate", topics: ["Regular expressions", "Databases", "Flask", "Unit testing", "Test-driven development", "Linting and Black"] },
   { level: "Advanced", topics: ["Pandas and Matplotlib", "scikit-learn", "REST APIs", "Async programming", "Profiling", "TensorFlow and PyTorch"] },
   { level: "Expert", topics: ["Deep learning", "Language and vision models", "Data engineering", "FastAPI microservices", "Python internals", "Design patterns"] }

@@ -17,7 +17,10 @@ const run = (src, mode, files) => JSON.parse(py.globals.get("go")(src, "[]", 1, 
 const problems = [], ids = new Set();
 const fail = (...a) => problems.push(a.join(" "));
 let solved = 0, asked = 0;
+const pages = new Set(["path", "playground", "progress", "review", "beginner", "advanced-beginner"]);   // names app.js uses in the address
 for (const l of COURSE) {
+  if (pages.has(l.id)) fail("this id is taken already:", l.id);
+  pages.add(l.id);
   if (l.example) for (const mode of ["run", "trace"]) {
     const r = run(l.example, mode, l.files);
     if (r.error || r.need || r.cut) fail(l.id, "example:", JSON.stringify(r.error || r.cut || "asks for input"));
