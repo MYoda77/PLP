@@ -4,7 +4,8 @@ const LEVELS = [
   { n: 1, id: "beginner", name: "Beginner", title: "Learn Python by writing it" },
   { n: 2, id: "advanced-beginner", name: "Advanced beginner", title: "Build things that last" },
   { n: 3, id: "intermediate", name: "Intermediate", title: "Build things for other people" },
-  { n: 4, id: "advanced", name: "Advanced", title: "Find answers in data" }
+  { n: 4, id: "advanced", name: "Advanced", title: "Find answers in data" },
+  { n: 5, id: "expert", name: "Expert", title: "Understand how it all works" }
 ].map(v => { const all = COURSE.filter(l => (l.level || 1) === v.n); return { ...v, all, path: all.filter(l => !l.shelf), shelf: all.filter(l => l.shelf) }; });
 const levelOf = l => LEVELS[(l.level || 1) - 1];
 const number = l => levelOf(l).path.filter(x => !x.project && !x.test).indexOf(l) + 1;
@@ -233,7 +234,7 @@ const lab = (box, { id, label, starter, lesson, ex, files = ex?.files }) => {
   return ed;
 };
 
-/* ---------- a small browser for Flask apps: each visit is answered by the app that runs in the worker ---------- */
+/* ---------- a small browser for Flask and FastAPI apps: each visit is answered by the app that runs in the worker ---------- */
 const siteBrowser = (out, id, mark) => {
   const box = document.createElement("div"); box.className = "site";
   box.innerHTML = `<form><button type="button" aria-label="Back" disabled>←</button><label for="url-${id}">localhost:5000</label><input id="url-${id}" value="/" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="go">Go</button></form><div class="pageview"></div><div class="log" aria-live="polite"></div>`;
@@ -307,9 +308,8 @@ const nextLink = lesson => {
 let resize = null;
 const pathPage = v => {
   const PATH = v.path, SHELF = v.shelf, n = nextLesson(v), started = v.all.some(share);
-  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here.</p></div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">All done. Open the playground</a>`}</div><div class="trail"></div></div></div>
-  <div class="wrap"><section><h2>More projects</h2><p>Pick any you like. Each one says which lesson to do first.</p><ul class="shelf">${SHELF.map(l => { const wait = l.needs.map(k => byId[k]).filter(k => !isDone(k)); return `<li><a href="#${l.id}"><h3>${esc(l.title)}</h3><span>${esc(l.short)}</span></a><p class="${isDone(l) ? "win" : "soft"}">${isDone(l) ? "Done" : wait.length ? "After " + esc(wait.map(k => k.title).join(" and ")) : "Ready to start"}</p></li>`; }).join("")}</ul></section>
-  <section style="margin:0"><h2>Where the path goes next</h2><p>These topics come from the full course plan. They are not built yet.</p><ul class="levels">${ROADMAP.map(l => `<li><h3>${l.level}</h3><p>${l.topics.join(", ")}</p></li>`).join("")}</ul></section></div>`;
+  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here.</p></div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">${COURSE.every(isDone) ? "You finished the whole path!" : "Level done."} Open the playground</a>`}</div><div class="trail"></div></div></div>
+  <div class="wrap"><section><h2>More projects</h2><p>Pick any you like. Each one says which lesson to do first.</p><ul class="shelf">${SHELF.map(l => { const wait = l.needs.map(k => byId[k]).filter(k => !isDone(k)); return `<li><a href="#${l.id}"><h3>${esc(l.title)}</h3><span>${esc(l.short)}</span></a><p class="${isDone(l) ? "win" : "soft"}">${isDone(l) ? "Done" : wait.length ? "After " + esc(wait.map(k => k.title).join(" and ")) : "Ready to start"}</p></li>`; }).join("")}</ul></section></div>`;
   const trail = main.querySelector(".trail");
   let was = 0;
   const draw = () => {
@@ -467,7 +467,7 @@ const helper = (box, button, context) => {
 (async () => { try { sample = await window.claude?.use("sample") || null; } catch {} if (sample) document.querySelectorAll('[data-a="ask"]').forEach(b => b.hidden = false); })();
 
 const playPage = () => {
-  main.innerHTML = `<div class="lede"><div class="wrap"><h1>Playground</h1><p>Try anything. Your code is saved as you type.</p></div></div><div class="wrap"><div id="play"></div><p class="soft" style="margin-top:16px">The standard library, NumPy, pandas, Matplotlib, seaborn, SciPy, scikit-learn, Beautiful Soup, Flask and pytest work. The first use of a big library takes a moment to load. Web requests do not work, <code>time.sleep()</code> does not really wait, and files last only for one run. Press Ctrl or Command with Enter to run.</p></div>`;
+  main.innerHTML = `<div class="lede"><div class="wrap"><h1>Playground</h1><p>Try anything. Your code is saved as you type.</p></div></div><div class="wrap"><div id="play"></div><p class="soft" style="margin-top:16px">The standard library, NumPy, pandas, Matplotlib, seaborn, SciPy, scikit-learn, Beautiful Soup, OpenCV, DuckDB, Flask, FastAPI and pytest work. The first use of a big library takes a moment to load. Web requests do not work, <code>time.sleep()</code> does not really wait, and files last only for one run. Press Ctrl or Command with Enter to run.</p></div>`;
   lab(main.querySelector("#play"), { id: "playground", label: "Playground code", starter: `import random
 
 names = ["Ada", "Grace", "Alan"]

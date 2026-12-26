@@ -25,7 +25,7 @@ const only = process.argv[2] && Number(process.argv[2]);   // npm test -- 3 chec
 const problems = [], ids = new Set();
 const fail = (...a) => problems.push(a.join(" "));
 let solved = 0, asked = 0;
-const pages = new Set(["path", "playground", "progress", "review", "beginner", "advanced-beginner", "intermediate", "advanced"]);   // names app.js uses in the address
+const pages = new Set(["path", "playground", "progress", "review", "beginner", "advanced-beginner", "intermediate", "advanced", "expert"]);   // names app.js uses in the address
 for (const l of COURSE) {
   if (pages.has(l.id)) fail("this id is taken already:", l.id);
   pages.add(l.id);

@@ -123,7 +123,7 @@ TIPS = {
  "AttributeError": "That value has no such method. Check its type and the spelling.",
  "UnboundLocalError": "Inside a function, this name was used before it was given a value.",
  "RecursionError": "A function kept calling itself without stopping.",
- "ModuleNotFoundError": "That module is not available here. The standard library is, and so are Flask, pytest, NumPy, pandas, Matplotlib, seaborn, SciPy, scikit-learn and Beautiful Soup.",
+ "ModuleNotFoundError": "That module is not available here. The standard library is, and so are Flask, pytest, NumPy, pandas, Matplotlib, seaborn, SciPy, scikit-learn, Beautiful Soup, FastAPI, DuckDB and OpenCV.",
  "OperationalError": "The database could not run this SQL. Look for a typo, or a table or column that does not exist.",
  "IntegrityError": "The database refused this, because it breaks a rule of the table, such as UNIQUE or NOT NULL.",
  "TemplateNotFound": "Flask looks for templates in the folder templates. Check the name.",
@@ -263,6 +263,46 @@ def fresh_charts():
     if "matplotlib.pyplot" in sys.modules:
         plt = sys.modules["matplotlib.pyplot"]; plt.close("all"); SHOWN.clear(); plt.rcdefaults(); plt.switch_backend("svg")
 
+def ready_api():
+    """FastAPI needs threads for plain functions, and its TestClient needs them as well. Do both without."""
+    import asyncio, types as t, anyio.to_thread, httpx
+    async def at_once(work, *args, **k): return work(*args)
+    anyio.to_thread.run_sync = at_once
+    class Inside(httpx.BaseTransport):
+        """Hands each request straight to the app, without a network."""
+        def __init__(self, app, strict): self.app, self.strict = app, strict
+        def handle_request(self, request):
+            body = request.read()
+            async def visit():
+                got, sent = {"headers": [], "body": b"", "status": 500}, False
+                async def receive():
+                    nonlocal sent
+                    if sent: return {"type": "http.disconnect"}
+                    sent = True; return {"type": "http.request", "body": body, "more_body": False}
+                async def send(m):
+                    if m["type"] == "http.response.start": got.update(status=m["status"], headers=m.get("headers", []))
+                    if m["type"] == "http.response.body": got["body"] += m.get("body", b"")
+                url = request.url
+                scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": request.method, "scheme": url.scheme, "path": url.path, "raw_path": url.raw_path.split(b"?")[0],
+                    "query_string": url.query, "root_path": "", "headers": [(k.lower(), v) for k, v in request.headers.raw], "client": ("testclient", 50000), "server": (url.host, 80), "state": {}}
+                try: await self.app(scope, receive, send)
+                except Exception:
+                    if self.strict: raise
+                return got
+            got = asyncio.run(visit())
+            return httpx.Response(got["status"], headers=got["headers"], content=got["body"], request=request)
+    class TestClient(httpx.Client):
+        __test__ = False
+        def __init__(self, app, base_url="http://testserver", raise_server_exceptions=True, headers=None, cookies=None, follow_redirects=True, **k):
+            self.app = app
+            super().__init__(transport=Inside(app, raise_server_exceptions), base_url=base_url, headers={"user-agent": "testclient", **(headers or {})}, cookies=cookies, follow_redirects=follow_redirects)
+    stand_in = t.ModuleType("starlette.testclient"); stand_in.TestClient = TestClient
+    sys.modules["starlette.testclient"] = stand_in
+    server = t.ModuleType("uvicorn")
+    server.run = lambda app, *a, **k: print("Your API is running. Try it in the small browser below.")
+    sys.modules["uvicorn"] = server
+    import fastapi, fastapi.testclient
+
 def warm(names):
     """Import the slow ones now, so that this does not count as the learner's time."""
     for n in json.loads(names):
@@ -275,6 +315,9 @@ def warm(names):
                 hashlib.pbkdf2_hmac = pbkdf2
                 safe.DEFAULT_PBKDF2_ITERATIONS = 1000
                 safe.generate_password_hash.__defaults__ = ("pbkdf2:sha256", 16)
+        if n == "api": ready_api()
+        if n == "vision": import cv2
+        if n == "duckdb": import duckdb
         if n == "pytest": import pytest
         if n == "numpy": import numpy
         if n == "pandas": import pandas
@@ -330,7 +373,7 @@ def tidy(src, mode):
     try: return json.dumps({"code": black.format_str(src, mode=black.Mode())})
     except Exception as e: return json.dumps({"error": str(e).splitlines()[0]})
 
-# ---------- a small browser for Flask apps ----------
+# ---------- a small browser for Flask and FastAPI apps ----------
 SITE = None      # the app from the last run, with its folder, so that its database lives on between visits
 
 def close_site():
@@ -339,15 +382,17 @@ def close_site():
     SITE = None
 
 def find_app(ns):
-    if "flask" not in sys.modules: return None
-    return next((v for v in list(ns.values()) if isinstance(v, sys.modules["flask"].Flask)), None)
+    kinds = tuple(getattr(sys.modules[m], c) for m, c in (("flask", "Flask"), ("fastapi", "FastAPI")) if m in sys.modules)
+    return next((v for v in list(ns.values()) if isinstance(v, kinds)), None) if kinds else None
+
+def is_api(app): return "fastapi" in sys.modules and isinstance(app, sys.modules["fastapi"].FastAPI)
 
 def client(app):
+    if is_api(app): return sys.modules["starlette.testclient"].TestClient(app)
     app.logger.disabled = True
     return app.test_client()
 
 def browse(method, path, form):
-    import flask
     io_, problem = IO([]), []
     if not SITE: return json.dumps({"gone": True})
     def note(sender, exception, **k): problem.append(exception)
@@ -356,7 +401,13 @@ def browse(method, path, form):
     r, body = {"error": None}, {}
     for k, v in json.loads(form): body.setdefault(k, []).append(v)
     try:
-        with inside(SITE["box"]), flask.got_request_exception.connected_to(note, SITE["app"]):
+        if is_api(SITE["app"]):
+            with inside(SITE["box"]): answer = SITE["client"].request(method, path, data=body if method == "POST" else None)
+            kind = answer.headers.get("content-type", "").split(";")[0]
+            r.update(status=f"{answer.status_code} {answer.reason_phrase}", type=kind, text=answer.text, path=answer.url.raw_path.decode(), hops=[h.status_code for h in answer.history])
+        else:
+          import flask
+          with inside(SITE["box"]), flask.got_request_exception.connected_to(note, SITE["app"]):
             answer = SITE["client"].open(path, method=method, data=body if method == "POST" else None, follow_redirects=True)
             r.update(status=answer.status, type=answer.mimetype, text=answer.get_data(as_text=True) if answer.mimetype.startswith("text/") or answer.is_json or "svg" in answer.mimetype else "",
                 path=answer.request.full_path.rstrip("?"), hops=[h.status_code for h in answer.history])
@@ -502,9 +553,10 @@ def check(src, checks, files="{}"):
         def web():
             """A new visitor to their Flask app: v.get("/"), v.post("/", data={...}) or json={...}, and so on."""
             app = find_app(ns)
-            if app is None: raise CheckFail("I could not find a Flask app. Keep the line app = Flask(__name__).")
+            if app is None: raise CheckFail("I could not find the app. Keep the line that makes it, such as app = Flask(__name__) or app = FastAPI().")
             app.testing = True                 # so that an error in a view reaches this check
             visitor, v = client(app), Result()
+            if is_api(app): visitor.open = lambda path, method, **k: visitor.request(method, path, **k)
             def ask(method):
                 def visit(path, **k):
                     io3, old, err = IO([]), (sys.stdout, builtins.input), None
@@ -594,12 +646,12 @@ onmessage = async ({ data: d }) => {
 };`;
 
 // Which packages a job needs. They are fetched the first time only, because most lessons do without.
-const USES = { flask: "flask|werkzeug|jinja2|markupsafe", numpy: "numpy|pandas|matplotlib|seaborn|scipy|sklearn", pandas: "pandas|seaborn", charts: "matplotlib|seaborn", learn: "scipy|sklearn", soup: "bs4", pytest: "pytest" };
+const USES = { flask: "flask|werkzeug|jinja2|markupsafe", numpy: "numpy|pandas|matplotlib|seaborn|scipy|sklearn|cv2", pandas: "pandas|seaborn", charts: "matplotlib|seaborn", learn: "scipy|sklearn", soup: "bs4", api: "fastapi|starlette|pydantic|httpx|uvicorn", vision: "cv2", duckdb: "duckdb", pytest: "pytest" };
 const packsFor = ({ mode, src = "", files, checks }) => {
   const tests = (checks || []).map(c => c[1]).join("\n");
   const py = [src, tests, ...Object.entries(files || {}).filter(([n]) => n.endsWith(".py")).map(f => f[1])].join("\n");
-  const packs = Object.keys(USES).filter(k => new RegExp(`^\\s*(import|from)\\s+(${USES[k]})\\b`, "m").test(py));
-  if (mode === "browse" && !packs.includes("flask")) packs.push("flask");
+  const packs = Object.keys(USES).filter(k => new RegExp(`^\\s*(from\\s+|import\\s+([\\w. ]+,\\s*)*)(${USES[k]})\\b`, "m").test(py));
+  if (mode === "browse" && !packs.includes("flask") && !packs.includes("api")) packs.push("flask");
   if (/\btests\(/.test(tests) && !packs.includes("pytest")) packs.push("pytest");
   if (mode === "lint" || mode === "format" || /\blint\(/.test(tests)) packs.push("style");
   return packs.length ? ["shared", ...packs] : [];

@@ -620,8 +620,3 @@ assert r.value == 1, f"cat should not count as a guess. play returned {r.value!r
   extra: "Keep going: limit the player to 5 guesses, or let them choose how big the range is."
 }
 ];
-
-// The rest of the plan, from the original documents. Shown on the roadmap.
-const ROADMAP = [
-  { level: "Expert", topics: ["Deep learning", "Language and vision models", "Data engineering", "FastAPI microservices", "Python internals", "Design patterns"] }
-];
