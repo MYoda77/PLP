@@ -1,0 +1,343 @@
+{
+const main = document.getElementById("main");
+const PATH = COURSE.filter(l => !l.shelf), SHELF = COURSE.filter(l => l.shelf);
+const number = l => PATH.filter(x => !x.project && !x.test).indexOf(l) + 1;
+const BRACES = `<svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>`, FLAG = `<svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4h12l-3 4 3 4H6"/></svg>`;
+const sign = l => l.project ? BRACES : l.test ? FLAG : number(l);
+const byId = Object.fromEntries(COURSE.map(l => [l.id, l]));
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const rich = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+const TICK = `<svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l5 5 9-11"/></svg>`;
+const CROSS = `<svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
+const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/* ---------- saved progress ----------
+   done:  { "variables-1": "2026-01-31", "quiz:variables": ... }   what was finished, and when
+   code:  { "variables-1": { s: "source", t: time } }              the learner's own code
+   missed:{ variables: 2 }                                         wrong first answers in the last quiz
+   epoch: goes up on "start again", so an old copy cannot bring progress back */
+const KEY = "python-path-v1";
+const blank = (epoch = 0) => ({ epoch, done: {}, code: {}, missed: {} });
+const tidy = p => ({ ...blank(), ...(p && typeof p === "object" ? p : {}) });
+const merge = (a, b) => {
+  a = tidy(a); b = tidy(b);
+  if (a.epoch !== b.epoch) return a.epoch > b.epoch ? a : b;
+  const m = blank(a.epoch);
+  m.done = { ...a.done, ...b.done };
+  for (const k in a.done) if (b.done[k]) m.done[k] = a.done[k] < b.done[k] ? a.done[k] : b.done[k];
+  m.missed = { ...b.missed, ...a.missed };
+  m.code = { ...b.code };
+  for (const k in a.code) if (!m.code[k] || a.code[k].t >= m.code[k].t) m.code[k] = a.code[k];
+  return m;
+};
+let P = blank(), cloud = null, cloudState = "local", timer;
+try { P = tidy(JSON.parse(localStorage.getItem(KEY))); } catch {}
+const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(P)); } catch {} };
+const save = () => { keep(); clearTimeout(timer); timer = setTimeout(push, 1200); };
+let pushing = Promise.resolve();
+const push = () => pushing = pushing.then(async () => {
+  if (!cloud) return;
+  try { await cloud.set(JSON.parse(JSON.stringify(P))); setCloud("saved"); } catch { setCloud("failed"); }
+});
+const setCloud = s => { cloudState = s; const e = document.getElementById("saved"); if (e) e.textContent = savedText(); };
+const savedText = () => ({ saved: "Your progress is saved to your account, so it follows you to other devices.", failed: "Your last change could not be saved to your account. It is still kept in this browser." })[cloudState] || "Your progress is kept in this browser.";
+(async () => {
+  try {
+    const [db, user] = await Promise.all([window.claude?.use("db"), window.claude?.use("user")]);
+    const id = await user?.id();
+    if (!db || !id) return;
+    const doc = db.collection("data/users/" + id).doc("progress");
+    const snap = await doc.get();
+    if (!snap.exists && snap.metadata?.fromCache) return;   // not a real answer: do not overwrite anything
+    const before = JSON.stringify(P.done);
+    P = merge(P, snap.exists ? JSON.parse(JSON.stringify(snap.data())) : {});
+    keep(); cloud = doc; await push();
+    if (before !== JSON.stringify(P.done) && ["path", "progress"].includes(view)) render();
+  } catch { setCloud("local"); }
+})();
+
+const parts = l => [...l.exercises.map(e => e.id), ...(l.quiz ? ["quiz:" + l.id] : [])];
+const share = l => parts(l).filter(k => P.done[k]).length / parts(l).length;
+const isDone = l => share(l) === 1;
+const nextLesson = () => COURSE.find(l => !isDone(l));
+const points = () => COURSE.reduce((n, l) => n + l.exercises.reduce((m, e) => m + (P.done[e.id] ? e.points || 10 : 0), 0) + (P.done["quiz:" + l.id] ? 10 : 0), 0);
+const streak = () => {
+  const days = new Set(Object.values(P.done)), d = new Date();
+  if (!days.has(today(d))) d.setDate(d.getDate() - 1);   // today is not over yet
+  let n = 0;
+  while (days.has(today(d))) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+};
+const toast = t => { const e = document.getElementById("toast"); e.textContent = t; e.className = "on"; clearTimeout(toast.t); toast.t = setTimeout(() => e.className = "", 4000); };
+const finish = (key, lesson) => {
+  if (P.done[key]) return;
+  P.done[key] = today(); save();
+  if (isDone(lesson)) toast(`Badge earned: ${lesson.badge}`);
+  document.querySelectorAll("[data-next]").forEach(e => e.innerHTML = nextLink(lesson));
+};
+
+/* ---------- editor ---------- */
+const KEYWORDS = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(" ");
+const BUILTINS = "abs all any bool dict enumerate float input int isinstance len list map max min open print range repr reversed round set sorted str sum tuple type zip".split(" ");
+const TOKEN = /(#.*)|([rfbRFB]{0,2}(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?))|\b(\d[\d_]*\.?\d*)\b|([A-Za-z_]\w*)/g;
+const paint = src => {
+  let html = "", at = 0;
+  for (const m of src.matchAll(TOKEN)) {
+    const kind = m[1] ? "c" : m[2] ? "s" : m[3] ? "n" : KEYWORDS.includes(m[4]) ? "k" : BUILTINS.includes(m[4]) ? "b" : "";
+    html += esc(src.slice(at, m.index)) + (kind ? `<span class="${kind}">${esc(m[0])}</span>` : esc(m[0]));
+    at = m.index + m[0].length;
+  }
+  return html + esc(src.slice(at));
+};
+const editor = (box, id, label, value, onchange) => {
+  box.className = "ed";
+  box.innerHTML = `<div class="nums" aria-hidden="true"></div><div class="pane"><div class="stack"><pre aria-hidden="true"></pre><textarea id="${id}" aria-label="${esc(label)}. Tab indents; press Escape then Tab to leave." spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" rows="1" cols="1"></textarea></div></div>`;
+  const t = box.querySelector("textarea"), pre = box.querySelector("pre"), nums = box.querySelector(".nums");
+  let leave = false;
+  const draw = bad => {
+    pre.innerHTML = paint(t.value) + "\n";
+    nums.innerHTML = t.value.split("\n").map((_, i) => `<i${i + 1 === bad ? ' class="bad"' : ""}>${i + 1}</i>`).join("");
+  };
+  const put = (text, from = t.selectionStart, to = t.selectionEnd) => {
+    t.setSelectionRange(from, to);
+    // execCommand keeps the browser's own undo working
+    if (!(text ? document.execCommand("insertText", false, text) : document.execCommand("delete"))) { t.setRangeText(text, from, to, "end"); t.dispatchEvent(new Event("input")); }
+  };
+  t.value = value; draw();
+  t.addEventListener("input", () => { draw(); onchange(t.value); });
+  t.addEventListener("blur", () => leave = false);
+  t.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    const v = t.value, a = t.selectionStart, b = t.selectionEnd, start = v.lastIndexOf("\n", a - 1) + 1;
+    if (e.key === "Escape") { leave = true; return; }
+    if (e.key === "Tab" && !leave) {
+      e.preventDefault();
+      if (a === b && !e.shiftKey) return put("    ".slice((a - start) % 4));
+      const block = v.slice(start, b), next = block.split("\n").map(l => e.shiftKey ? l.replace(/^ {1,4}/, "") : l && "    " + l).join("\n");
+      if (next === block) return;
+      put(next, start, b);
+      if (a === b) { const p = Math.max(start, a - (block.length - next.length)); t.setSelectionRange(p, p); }
+      else t.setSelectionRange(start, start + next.length);
+    } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault();
+      const line = v.slice(start, a);
+      put("\n" + line.match(/^ */)[0] + (/:\s*(#.*)?$/.test(line) ? "    " : ""));
+    } else if (e.key === "Backspace" && a === b && a > start && (a - start) % 4 === 0 && !v.slice(start, a).trim()) {
+      e.preventDefault(); put("", a - 4, a);
+    }
+    if (e.key !== "Shift") leave = false;
+  });
+  return { get value() { return t.value; }, set(v) { t.value = v; draw(); onchange(v); }, bad: draw, t };
+};
+
+/* ---------- a code box with run, step and check ---------- */
+const loadingText = () => Python.bytes ? `Loading Python, ${(Python.bytes / 1048576).toFixed(1)} MB of about 21 MB.` : "Starting Python…";
+const lab = (box, { id, label, starter, lesson, ex }) => {
+  box.className = "lab";
+  box.innerHTML = `<div></div><div class="row"><button class="go" data-a="run">Run</button><button data-a="trace">Step through</button>${ex ? `<button data-a="check">Check</button>` : ""}<button data-a="stop" hidden>Stop</button><button data-a="reset">Reset code</button></div><div class="out" aria-live="polite"><p class="soft" style="margin:0">Press Run to see what the code does.</p></div>`;
+  const out = box.querySelector(".out"), btn = a => box.querySelector(`[data-a="${a}"]`);
+  const saved = P.code[id]?.s;
+  const ed = editor(box.firstChild, "code-" + id, label, saved ?? starter, s => {
+    P.code[id] = { s, t: Date.now() };
+    save();
+  });
+  let turn = 0, tries = 0;
+  const busy = on => { btn("stop").hidden = !on; for (const a of ["run", "trace", "check"]) if (btn(a)) btn(a).disabled = on; };
+  const screen = ps => `<pre>${ps.map(([k, t]) => `<span class="${k}">${esc(t)}</span>`).join("")}</pre>`;
+  const problem = r =>
+    r.crash ? `<p class="err">${esc(r.crash)}</p><p>Try again, or reload the page.</p>` :
+    r.slow ? `<p class="err">Stopped after 8 seconds.</p><p>The program was still running. Is there a loop that never ends?</p>` :
+    r.stopped ? `<p class="soft" style="margin:0">Stopped.</p>` : "";
+  const start = async (mode, inputs, seed) => {
+    const mine = ++turn, src = ed.value;
+    ed.bad(); busy(true);
+    const wait = () => { if (mine === turn && Python.state === "loading") out.innerHTML = `<p class="soft" style="margin:0">${loadingText()}</p>`; };
+    Python.listeners.add(wait); Python.start(); wait();
+    if (Python.state === "ready" && !inputs.length) out.innerHTML = `<p class="soft" style="margin:0">Running…</p>`;
+    const r = await Python.run({ mode, src, inputs, seed, checks: ex?.checks, files: ex?.files });
+    Python.listeners.delete(wait);
+    if (mine !== turn || !box.isConnected) return;
+    busy(false);
+    if (!r.ok) { out.innerHTML = problem(r); return; }
+    if (mode === "check") return marks(r.ok);
+    show(r.ok, mode, src, inputs, seed);
+  };
+  const show = (r, mode, src, inputs, seed) => {
+    out.innerHTML = "";
+    if (mode === "trace" && !r.need) stepper(out, src, r);
+    else {
+      out.insertAdjacentHTML("beforeend", r.parts.length ? screen(r.parts) : r.need || r.error ? "" : `<p class="soft" style="margin:0">The program finished without printing anything.</p>`);
+      const p = out.querySelector("pre"); if (p) p.scrollTop = p.scrollHeight;
+    }
+    if (r.need) {
+      // input() cannot pause Python here, so the program is replayed from the top with the lines typed so far.
+      const f = document.createElement("form"); f.className = "ask";
+      f.innerHTML = `<input id="line-${id}" aria-label="Type a line for the program" placeholder="Type here" autocomplete="off" autocapitalize="off"><button class="go">Enter</button>`;
+      f.onsubmit = e => { e.preventDefault(); start(mode, [...inputs, f.firstChild.value], seed); };
+      out.append(f); f.firstChild.focus({ preventScroll: true });
+    }
+    if (r.cut === "output") out.insertAdjacentHTML("beforeend", `<p class="err">Stopped: too much output.</p><p>Is there a loop that never ends?</p>`);
+    if (r.error) {
+      const e = r.error; ed.bad(e.line);
+      out.insertAdjacentHTML("beforeend", `<p class="err"><b>${esc(e.name)}</b>${e.line ? ` on line ${+e.line}` : ""}${e.msg ? ": " + esc(e.msg) : ""}</p>${e.tip ? `<p>${esc(e.tip)}</p>` : ""}`);
+    }
+  };
+  const marks = list => {
+    const all = list.every(x => x[1]);
+    out.innerHTML = `<ul class="checks">${list.map(([l, ok, why]) => `<li><span class="${ok ? "y" : "x"}">${ok ? TICK : CROSS}</span><div><b>${esc(l)}</b>${ok ? "" : `<br>${esc(why)}`}</div></li>`).join("")}</ul>`;
+    if (all) {
+      const fresh = !P.done[ex.id];
+      out.insertAdjacentHTML("beforeend", `<p class="win">${fresh ? `Solved. ${ex.points || 10} points.` : "Still correct."}</p>`);
+      finish(ex.id, lesson);
+      box.previousElementSibling?.querySelector(".state")?.replaceChildren("Solved");
+    } else if (++tries >= 2 && !out.parentNode.querySelector(".give"))
+      out.insertAdjacentHTML("afterend", `<details class="give" style="margin:0 14px 14px"><summary>Show one solution</summary><pre class="sol">${paint(ex.solution)}</pre></details>`);
+  };
+  btn("run").onclick = () => start("run", [], Math.floor(Math.random() * 1e9));
+  btn("trace").onclick = () => start("trace", [], Math.floor(Math.random() * 1e9));
+  if (ex) btn("check").onclick = () => start("check", [], 0);
+  btn("stop").onclick = () => { if (Python.state === "loading") { turn++; busy(false); out.innerHTML = `<p class="soft" style="margin:0">Stopped.</p>`; } else Python.stop(); };
+  let old = null;
+  btn("reset").onclick = () => {
+    if (old !== null) { ed.set(old); old = null; btn("reset").textContent = "Reset code"; return; }
+    if (ed.value === starter) return;
+    old = ed.value; ed.set(starter); btn("reset").textContent = "Undo reset";
+  };
+  ed.t.addEventListener("input", () => { if (old !== null) { old = null; btn("reset").textContent = "Reset code"; } });
+  ed.t.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); btn("run").disabled || btn("run").click(); } });
+  return ed;
+};
+
+const value = v => v.items ? `<div class="cells">${v.items.map((x, i) => `<span><small>${i}</small>${esc(x)}</span>`).join("") || `<i class="soft">empty ${esc(v.t)}</i>`}${v.more ? `<i>and ${v.more} more</i>` : ""}</div>`
+  : v.pairs ? `<div class="cells">${v.pairs.map(([k, x]) => `<span><small>${esc(k)}</small>${esc(x)}</span>`).join("") || `<i class="soft">empty dict</i>`}${v.more ? `<i>and ${v.more} more</i>` : ""}</div>`
+  : `<span>${esc(v.v)} <span class="soft">${esc(v.t === "function" ? "" : v.t)}</span></span>`;
+const stepper = (out, src, r) => {
+  const S = r.steps; let i = 0;
+  if (!S.length) return;
+  const lines = src.split("\n");
+  const box = document.createElement("div");
+  box.innerHTML = `<div class="row" style="margin-bottom:12px"><button data-s="-1">Back</button><button class="go" data-s="1">Next line</button><input type="range" min="0" max="${S.length - 1}" value="0" aria-label="Step"><span class="soft" data-n></span></div><p data-say style="margin-bottom:12px"></p><div class="viz"><div class="lines">${lines.map(l => `<div>${paint(l) || " "}</div>`).join("")}</div><div class="mem"></div></div>`;
+  const range = box.querySelector("input"), rows = box.querySelectorAll(".lines div"), mem = box.querySelector(".mem");
+  const draw = () => {
+    const s = S[i], prev = S[i - 1];
+    rows.forEach((e, n) => e.className = n + 1 === s.line ? "at" : "");
+    box.querySelector("[data-n]").textContent = `${i + 1} of ${S.length}`;
+    box.querySelector("[data-say]").textContent = s.line === null ? (r.error ? "The program stopped with an error." : "The program has finished.") : s.ret ? `Leaving ${s.scopes.at(-1)[0]}, which gives back ${s.ret.v ?? (s.ret.items ? "a " + s.ret.t : "a dict")}.` : `Python is about to run line ${s.line}.`;
+    const old = Object.fromEntries((prev?.scopes || []).map(([n, v], k) => [k + n, v]));
+    mem.innerHTML = s.scopes.map(([n, vars], k) => `<div class="scope"><h4>${n === "Program" ? "Variables" : "Inside " + esc(n)}</h4>${Object.entries(vars).map(([name, v]) => `<div class="var${JSON.stringify(v) !== JSON.stringify(old[k + n]?.[name]) && i ? " new" : ""}"><b>${esc(name)}</b>${value(v)}</div>`).join("") || `<p class="soft" style="margin:0">None yet</p>`}</div>`).join("")
+      + (s.out.length ? `<div class="scope"><h4>Printed so far</h4><pre>${s.out.map(([k, t]) => `<span class="${esc(k)}">${esc(t)}</span>`).join("")}</pre></div>` : "");
+    range.value = i;
+    box.querySelector('[data-s="-1"]').disabled = i === 0;
+    box.querySelector('[data-s="1"]').disabled = i === S.length - 1;
+  };
+  box.onclick = e => { const d = +e.target.dataset?.s; if (d) { i = Math.max(0, Math.min(S.length - 1, i + d)); draw(); } };
+  range.oninput = () => { i = +range.value; draw(); };
+  out.append(box); draw();
+  if (r.cut === "steps") out.insertAdjacentHTML("beforeend", `<p class="soft">Only the first 500 steps are shown.</p>`);
+};
+
+/* ---------- pages ---------- */
+const nextLink = lesson => {
+  const n = COURSE.slice(COURSE.indexOf(lesson) + 1).find(l => !isDone(l)) || nextLesson();
+  return `${isDone(lesson) ? `<p class="win" style="margin:0 0 14px">${lesson.test ? "Final test" : lesson.project ? "Project" : "Lesson"} complete. You earned the badge “${esc(lesson.badge)}”.</p>` : ""}<div class="row">${n && n !== lesson ? `<a class="btn ${isDone(lesson) ? "go" : ""}" href="#${n.id}">Next: ${esc(n.title)}</a>` : ""}<a class="btn" href="#path">Back to the path</a></div>`;
+};
+let resize = null;
+const pathPage = () => {
+  const n = nextLesson(), count = COURSE.filter(isDone).length, started = Object.keys(P.done).length;
+  main.innerHTML = `<div class="hero"><div class="wrap"><div class="top"><div><h1>Learn Python by writing it</h1><p>The whole Beginner level: ${PATH.filter(number).length} lessons, ${COURSE.filter(l => l.project).length} projects and a final test. Your code runs right here.</p></div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">All done. Open the playground</a>`}</div><div class="trail"></div></div></div>
+  <div class="wrap"><section><h2>More projects</h2><p>Pick any you like. Each one says which lesson to do first.</p><ul class="shelf">${SHELF.map(l => { const wait = l.needs.map(k => byId[k]).filter(k => !isDone(k)); return `<li><a href="#${l.id}"><h3>${esc(l.title)}</h3><span>${esc(l.short)}</span></a><p class="${isDone(l) ? "win" : "soft"}">${isDone(l) ? "Done" : wait.length ? "After " + esc(wait.map(k => k.title).join(" and ")) : "Ready to start"}</p></li>`; }).join("")}</ul></section>
+  <section style="margin:0"><h2>Where the path goes next</h2><p>These topics come from the full course plan. They are not built yet.</p><ul class="levels">${ROADMAP.map(l => `<li><h3>${l.level}</h3><p>${l.topics.join(", ")}</p></li>`).join("")}</ul></section></div>`;
+  const trail = main.querySelector(".trail");
+  let was = 0;
+  const draw = () => {
+    const w = trail.clientWidth; if (!w || w === was) return; was = w;
+    const cols = w > 660 ? 4 : 2, gap = 178, R = cols > 2 ? 50 : Math.min(60, w / 7), E = cols > 2 ? 45 : 0, edge = R + E + 34, y0 = 48;
+    const step = (w - 2 * edge) / (cols - 1), rows = Math.ceil(PATH.length / cols);
+    const at = i => { const r = Math.floor(i / cols), c = i % cols; return [edge + step * (r % 2 ? cols - 1 - c : c), y0 + r * gap]; };
+    let d = `M${edge - R - E - 10} ${y0 + 16} Q${edge - R - E} ${y0} ${edge - E - 10} ${y0}`;
+    for (let r = 0; r < rows; r++) {
+      const y = y0 + r * gap, right = r % 2 === 0;
+      d += ` H${right ? w - edge + E : edge - E}`;
+      if (r < rows - 1) d += ` a${R} ${gap / 2} 0 0 ${right ? 1 : 0} 0 ${gap}`;
+    }
+    const hy = y0 + (rows - 1) * gap, hx = Math.max(46, edge - R - E + 4);
+    d += ` H${hx + 16}`;
+    trail.style.height = (rows - 1) * gap + y0 + 118 + "px";
+    trail.innerHTML = `<svg aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${d}" stroke="#b98a00" stroke-opacity=".45" stroke-width="40" transform="translate(0 9)"/><path d="${d}" stroke="#123f78" stroke-width="42"/><path d="${d}" stroke="#1f5fa8" stroke-width="32"/><path d="${d}" stroke="#4e93dc" stroke-width="13" stroke-dasharray="1 25"/></g>
+      <g transform="translate(${hx} ${hy})"><path d="M-30 6h-15m0 0l-8-6m8 6l-8 6" stroke="#c8321c" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M34-21C10-31-34-28-34 1S8 32 34 21z" fill="#1f5fa8" stroke="#123f78" stroke-width="5"/><circle cx="-4" cy="-10" r="9" fill="#fff"/><circle cx="-7" cy="-10" r="4.500" fill="#14213a"/><path d="M-29 9q14 8 30 4" stroke="#123f78" stroke-width="3" fill="none" stroke-linecap="round"/></g></svg>`
+      + PATH.map((l, i) => { const [x, y] = at(i), s = share(l), r = Math.floor(i / cols);
+        const lw = cols > 2 ? Math.min(176, step - 10) : Math.min(180, w / 2 - 47);
+        const bend = i % cols === cols - 1 && r < rows - 1;   // keep this label clear of the snake's turn
+        const dx = bend ? Math.min(0, E + .9 * R - 27 - lw / 2) * (r % 2 ? -1 : 1) : 0;
+        return `<a class="stop${s === 1 ? " done" : l === n ? " next" : ""}" href="#${l.id}" style="left:${x}px;top:${y}px;--w:${lw}px;--dx:${dx}px"><b>${s === 1 ? TICK : sign(l)}</b><span>${esc(l.title)}</span><small>${s === 1 ? "Done" : s ? `${parts(l).filter(k => P.done[k]).length} of ${parts(l).length} done` : esc(l.short)}</small></a>`; }).join("");
+  };
+  resize = new ResizeObserver(draw); resize.observe(trail); draw();
+};
+const lessonPage = l => {
+  main.innerHTML = `<div class="lede"><div class="wrap"><h1>${esc(l.title)}</h1><p>${esc(l.short)}</p></div></div><div class="wrap">
+  <section>${l.text.map(t => `<p>${rich(t)}</p>`).join("")}${l.steps ? `<ol class="steps">${l.steps.map(s => `<li>${rich(s)}</li>`).join("")}</ol>` : ""}</section>
+  ${(l.samples || []).map(s => `<section><h2>${esc(s.title)}</h2><p>${rich(s.text)}</p><pre class="sol">${s.python ? paint(s.code) : esc(s.code)}</pre>${s.out ? `<p style="margin-bottom:6px">It prints:</p><pre class="sol">${esc(s.out)}</pre>` : ""}</section>`).join("")}
+  ${l.example ? `<section><h2>See it work</h2><p>${rich(l.note)}</p><div id="ex0"></div></section>` : ""}
+  ${l.exercises.map(e => `<section><div><h2>${l.project ? "" : "Your turn: "}${esc(e.title)}</h2><p style="margin-top:10px">${rich(e.task)}</p><p class="win state" style="margin:0">${P.done[e.id] ? "Solved" : ""}</p>${Object.entries(e.files || {}).map(([n, t]) => `<details style="margin-top:0"><summary>Look inside ${esc(n)}</summary><pre class="sol">${esc(t)}</pre></details>`).join("")}</div><div id="lab-${e.id}"></div><details><summary>Give me a hint</summary><p>${rich(e.hint)}</p></details></section>`).join("")}
+  ${l.quiz ? `<section id="quiz"><h2>${l.test ? "The questions" : "Quick quiz"}</h2><div></div></section>` : ""}${l.extra ? `<p>${rich(l.extra)}</p>` : ""}
+  <div data-next>${nextLink(l)}</div></div>`;
+  if (l.example) lab(main.querySelector("#ex0"), { id: l.id + "-example", label: "Example code", starter: l.example });
+  l.exercises.forEach(e => lab(main.querySelector("#lab-" + e.id), { id: e.id, label: "Code for " + e.title, starter: e.starter, lesson: l, ex: e }));
+  if (l.quiz) quiz(main.querySelector("#quiz div"), l);
+  if (l.exercises.length) Python.start();
+};
+const quiz = (box, l) => {
+  const picks = l.quiz.map(() => null);
+  box.innerHTML = l.quiz.map((q, i) => `<fieldset class="q"><legend>${rich(q.q)}</legend>${q.code ? `<pre>${paint(q.code)}</pre>` : ""}<div class="opts">${q.a.map((a, j) => `<button data-q="${i}" data-j="${j}">${rich(a)}</button>`).join("")}</div><p aria-live="polite" hidden></p></fieldset>`).join("") + `<div data-end aria-live="polite"></div>`;
+  box.onclick = e => {
+    const b = e.target.closest("[data-j]");
+    if (e.target.closest("[data-again]")) return quiz(box, l);
+    if (!b || picks[b.dataset.q] !== null) return;
+    const i = +b.dataset.q, q = l.quiz[i], set = b.closest("fieldset"); picks[i] = +b.dataset.j;
+    set.querySelectorAll("button").forEach((x, j) => { x.disabled = true; if (j === q.c) x.classList.add("right"); else if (x === b) x.classList.add("wrong"); });
+    const p = set.querySelector("p"); p.hidden = false; p.innerHTML = `<b>${picks[i] === q.c ? "Correct." : "Not quite."}</b> ${rich(q.why)}`;
+    if (picks.includes(null)) return;
+    const wrong = picks.filter((x, k) => x !== l.quiz[k].c).length;
+    P.missed[l.id] = wrong; save();
+    const right = picks.length - wrong, pass = right >= (l.pass || picks.length);
+    if (pass) finish("quiz:" + l.id, l);
+    box.querySelector("[data-end]").innerHTML = `<p${pass ? ' class="win"' : ""}>${wrong ? `${right} of ${picks.length} correct.` : "All correct."}${pass ? l.test ? " You passed." : "" : ` You need ${l.pass || "all of them"} to finish.`}</p>${wrong ? `<button data-again>Try again</button>` : ""}`;
+  };
+};
+const playPage = () => {
+  main.innerHTML = `<div class="lede"><div class="wrap"><h1>Playground</h1><p>Try anything. Your code is saved as you type.</p></div></div><div class="wrap"><div id="play"></div><p class="soft" style="margin-top:16px">The standard library works. Web requests do not, <code>time.sleep()</code> does not wait, and files last only for one run. Press Ctrl or Command with Enter to run.</p></div>`;
+  lab(main.querySelector("#play"), { id: "playground", label: "Playground code", starter: `import random
+
+names = ["Ada", "Grace", "Alan"]
+print("Today's winner is", random.choice(names))
+` });
+  Python.start();
+};
+const badge = (l, on) => `<svg viewBox="0 0 92 98" aria-hidden="true"><path d="M46 4l12 9 15-1 4 14 12 9-5 14 5 14-12 9-4 14-15-1-12 9-12-9-15 1-4-14L3 63l5-14-5-14 12-9 4-14 15 1z" fill="${on ? "#ffd43b" : "var(--panel)"}" stroke="${on ? "#123f78" : "var(--line)"}" stroke-width="3"/><text x="46" y="58" text-anchor="middle" font-family="Rubik,sans-serif" font-weight="700" font-size="32" fill="${on ? "#123f78" : "var(--soft)"}">${l.project ? "{ }" : l.test ? "★" : number(l)}</text></svg>`;
+const progressPage = () => {
+  const shaky = COURSE.filter(l => P.missed[l.id]), s = streak();
+  main.innerHTML = `<div class="lede"><div class="wrap"><h1>Your progress</h1><dl class="figs" style="margin-top:22px"><div><dt>Points</dt><dd>${points()}</dd></div><div><dt>${s === 1 ? "Day" : "Days"} in a row</dt><dd>${s}</dd></div><div><dt>Finished</dt><dd>${COURSE.filter(isDone).length}/${COURSE.length}</dd></div></dl></div></div>
+  <div class="wrap"><section><h2>Lessons and projects</h2><ul class="prog">${COURSE.map(l => `<li><a href="#${l.id}">${esc(l.title)}</a><i style="--p:${Math.round(share(l) * 100)}%"></i><span>${parts(l).filter(k => P.done[k]).length}/${parts(l).length}</span></li>`).join("")}</ul></section>
+  ${shaky.length ? `<section><h2>Worth another look</h2><p>You missed a question in ${shaky.length === 1 ? "this quiz" : "these quizzes"}: ${shaky.map(l => `<a href="#${l.id}">${esc(l.title)}</a>`).join(", ")}.</p></section>` : ""}
+  <section><h2>Badges</h2><ul class="badges">${COURSE.map(l => `<li>${badge(l, isDone(l))}<b>${esc(l.badge)}</b><small>${isDone(l) ? "Earned" : "Finish " + esc(l.title)}</small></li>`).join("")}</ul></section>
+  <p class="soft" id="saved">${savedText()}</p><div class="row"><button id="again">Start again from zero</button></div></div>`;
+  const b = main.querySelector("#again");
+  b.onclick = () => {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = "Erase all progress and code? Click again to confirm"; return; }
+    P = blank(P.epoch + 1); save(); render(); toast("Progress erased");
+  };
+};
+let view = "";
+const render = () => {
+  resize?.disconnect(); resize = null; Python.stop();
+  const h = location.hash.slice(1);
+  view = byId[h] || ["playground", "progress"].includes(h) ? h : "path";
+  document.querySelectorAll("nav a").forEach(a => a.hash.slice(1) === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  byId[view] ? lessonPage(byId[view]) : ({ playground: playPage, progress: progressPage, path: pathPage })[view]();
+};
+addEventListener("hashchange", () => { if (location.hash === "#main") return; render(); scrollTo(0, 0); main.focus({ preventScroll: true }); });
+addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { clearTimeout(timer); push(); } });
+window.claude?.hot?.snapshot(() => ({ P }));
+const boot = d => { if (d?.P) P = merge(P, d.P); render(); };
+window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.hot?.data);
+}

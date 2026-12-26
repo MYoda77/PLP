@@ -1,0 +1,44 @@
+// Runs the whole course through the same Python code the app uses:
+// every solution must pass its checks, no starter may pass, and every example must run.
+import { readFileSync } from "node:fs";
+import { loadPyodide } from "pyodide";
+
+const root = new URL("../", import.meta.url);
+const html = readFileSync(new URL("index.html", root), "utf8");
+const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]).filter(f => f !== "app.js");
+globalThis.document = { baseURI: "http://localhost/" };
+const { COURSE, HARNESS, Git } = new Function(scripts.map(f => readFileSync(new URL(f, root), "utf8")).join("\n") + "\nreturn { COURSE, HARNESS, Git: typeof Git === 'undefined' ? null : Git };")();
+
+const py = await loadPyodide();
+py.runPython(HARNESS);
+const check = (src, e) => JSON.parse(py.globals.get("check")(src, JSON.stringify(e.checks), JSON.stringify(e.files || {})));
+const run = (src, mode, files) => JSON.parse(py.globals.get("go")(src, "[]", 1, mode, () => {}, JSON.stringify(files || {})));
+
+const problems = [], ids = new Set();
+const fail = (...a) => problems.push(a.join(" "));
+let solved = 0, asked = 0;
+for (const l of COURSE) {
+  if (l.example) for (const mode of ["run", "trace"]) {
+    const r = run(l.example, mode, l.files);
+    if (r.error || r.need || r.cut) fail(l.id, "example:", JSON.stringify(r.error || r.cut || "asks for input"));
+  }
+  for (const id of l.needs || []) if (!COURSE.some(x => x.id === id)) fail(l.id, "needs an unknown lesson:", id);
+  for (const e of l.exercises) {
+    if (ids.has(e.id)) fail("two exercises share the id", e.id);
+    ids.add(e.id);
+    if (e.git) {
+      const start = new Git(e.git), end = new Git(e.git);
+      e.solution.split("\n").forEach(c => end.run(c));
+      if (e.tasks.every(t => t[1](start))) fail(e.id, "is finished before it starts");
+      e.tasks.forEach(t => t[1](end) || fail(e.id, "solution misses:", t[0]));
+    } else {
+      check(e.solution, e).forEach(([label, ok, why]) => ok || fail(e.id, "solution fails:", label, why));
+      if (check(e.starter, e).every(c => c[1])) fail(e.id, "starter already passes");
+    }
+    solved++;
+  }
+  for (const q of l.quiz || []) { asked++; if (q.a[q.c] === undefined) fail(l.id, "quiz answer missing:", q.q); }
+}
+console.log(`${COURSE.length} lessons and projects, ${solved} exercises, ${asked} quiz questions`);
+if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
+console.log("All good");
