@@ -15,6 +15,12 @@ Progress is kept in the browser, and in the viewer's private `data/users/<id>/pr
 
 `npm install`, then `npm test`. It runs every exercise solution, starter and example through the same Python code the app uses.
 
+## Join in
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licences
+
+The app and its course are under the [MIT licence](LICENSE).
 
 `pyodide/` holds third-party code: Pyodide (MPL-2.0) and the Python standard library (PSF licence).
