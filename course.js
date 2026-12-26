@@ -3,6 +3,10 @@
 //   run("typed line", ...)      runs the learner's program; gives .out (what it printed) and .vars
 //   run(main=False)             same, but skips the `if __name__ == "__main__":` part
 //   r.call("name", args, inputs=[...])   calls one of their functions; gives .value and .out
+//   r.web()                     a new visitor to their Flask app; has .get("/"), .post("/", data={...}) and so on
+//   tests("extra code")         runs their pytest tests; gives .passed, .failed and .out. The extra code goes at the end,
+//                               so it can replace a function by a broken one
+//   lint()                      what the style tools complain about, as [line, message] pairs
 // Text in `backticks` is shown as code.
 const COURSE = [
 {
@@ -618,7 +622,6 @@ assert r.value == 1, f"cat should not count as a guess. play returned {r.value!r
 
 // The rest of the plan, from the original documents. Shown on the roadmap.
 const ROADMAP = [
-  { level: "Intermediate", topics: ["Regular expressions", "Databases", "Flask", "Unit testing", "Test-driven development", "Linting and Black"] },
   { level: "Advanced", topics: ["Pandas and Matplotlib", "scikit-learn", "REST APIs", "Async programming", "Profiling", "TensorFlow and PyTorch"] },
   { level: "Expert", topics: ["Deep learning", "Language and vision models", "Data engineering", "FastAPI microservices", "Python internals", "Design patterns"] }
 ];

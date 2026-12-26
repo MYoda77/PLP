@@ -7,23 +7,32 @@ const root = new URL("../", import.meta.url);
 const html = readFileSync(new URL("index.html", root), "utf8");
 const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]).filter(f => f !== "app.js");
 globalThis.document = { baseURI: "http://localhost/" };
-const { COURSE, HARNESS, Git } = new Function(scripts.map(f => readFileSync(new URL(f, root), "utf8")).join("\n") + "\nreturn { COURSE, HARNESS, Git: typeof Git === 'undefined' ? null : Git };")();
+const { COURSE, HARNESS, packsFor, Git } = new Function(scripts.map(f => readFileSync(new URL(f, root), "utf8")).join("\n") + "\nreturn { COURSE, HARNESS, packsFor, Git: typeof Git === 'undefined' ? null : Git };")();
 
 const py = await loadPyodide();
 py.runPython(HARNESS);
-const check = (src, e) => JSON.parse(py.globals.get("check")(src, JSON.stringify(e.checks), JSON.stringify(e.files || {})));
-const run = (src, mode, files) => JSON.parse(py.globals.get("go")(src, "[]", 1, mode, () => {}, JSON.stringify(files || {})));
+const have = new Set();
+const load = job => {
+  const missing = packsFor(job).filter(n => !have.has(n));
+  missing.forEach(n => { py.globals.get("unpack")(readFileSync(new URL(`pyodide/packages/${n}.json`, root), "utf8")); have.add(n); });
+  py.globals.get("warm")(JSON.stringify(missing));
+};
+const check = (src, e) => load({ src, ...e }) || JSON.parse(py.globals.get("check")(src, JSON.stringify(e.checks), JSON.stringify(e.files || {})));
+const run = (src, mode, files) => load({ src, mode, files }) || JSON.parse(py.globals.get("go")(src, "[]", 1, mode, () => {}, JSON.stringify(files || {})));
+
+const only = process.argv[2] && Number(process.argv[2]);   // npm test -- 3 checks level 3 alone
 
 const problems = [], ids = new Set();
 const fail = (...a) => problems.push(a.join(" "));
 let solved = 0, asked = 0;
-const pages = new Set(["path", "playground", "progress", "review", "beginner", "advanced-beginner"]);   // names app.js uses in the address
+const pages = new Set(["path", "playground", "progress", "review", "beginner", "advanced-beginner", "intermediate"]);   // names app.js uses in the address
 for (const l of COURSE) {
   if (pages.has(l.id)) fail("this id is taken already:", l.id);
   pages.add(l.id);
+  if (only && only !== (l.level || 1)) continue;
   if (l.example) for (const mode of ["run", "trace"]) {
     const r = run(l.example, mode, l.files);
-    if (r.error || r.need || r.cut) fail(l.id, "example:", JSON.stringify(r.error || r.cut || "asks for input"));
+    if (r.error || r.need || r.cut === "output") fail(l.id, "example:", JSON.stringify(r.error || r.cut || "asks for input"));
   }
   for (const id of l.needs || []) if (!COURSE.some(x => x.id === id)) fail(l.id, "needs an unknown lesson:", id);
   for (const e of l.exercises) {

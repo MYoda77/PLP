@@ -24,7 +24,11 @@ TIPS = {
  "AttributeError": "That value has no such method. Check its type and the spelling.",
  "UnboundLocalError": "Inside a function, this name was used before it was given a value.",
  "RecursionError": "A function kept calling itself without stopping.",
- "ModuleNotFoundError": "That module is not available here. The standard library is.",
+ "ModuleNotFoundError": "That module is not available here. The standard library, Flask and pytest are.",
+ "OperationalError": "The database could not run this SQL. Look for a typo, or a table or column that does not exist.",
+ "IntegrityError": "The database refused this, because it breaks a rule of the table, such as UNIQUE or NOT NULL.",
+ "TemplateNotFound": "Flask looks for templates in the folder templates. Check the name.",
+ "PatternError": "Python could not read this regular expression. Look for a bracket that is never closed.",
  "AssertionError": "The test on this line is not true. Either the code is wrong or the test is.",
  "FileNotFoundError": "There is no such file. Check the name. Files from an earlier run are gone, so create the file first.",
  "OSError": "Python could not open or reach that. Web requests do not work in here.",
@@ -100,7 +104,129 @@ def inside(box):
 
 def put(box, files):
     for name, text in (files or {}).items():
-        with open(os.path.join(box, name), "w", encoding="utf-8") as f: f.write(text)
+        path = os.path.join(box, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f: f.write(text)
+
+# ---------- packages: Flask, pytest and the style tools ----------
+SITE_PACKAGES = "/packages"
+
+def unpack(text):
+    for f in json.loads(text):
+        path = os.path.join(SITE_PACKAGES, f["path"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as out: out.write(f["text"])
+    if SITE_PACKAGES not in sys.path: sys.path.append(SITE_PACKAGES)
+    importlib.invalidate_caches()
+
+def pbkdf2(name, password, salt, rounds, dklen=None):
+    """hashlib.pbkdf2_hmac, which this build of Python leaves out."""
+    import hashlib, hmac
+    size = hashlib.new(name).digest_size
+    start, out = hmac.new(password, digestmod=name), b""
+    for block in range(1, -(-(dklen or size) // size) + 1):
+        h = start.copy(); h.update(salt + block.to_bytes(4, "big")); last = h.digest()
+        total = int.from_bytes(last, "big")
+        for _ in range(rounds - 1):
+            h = start.copy(); h.update(last); last = h.digest(); total ^= int.from_bytes(last, "big")
+        out += total.to_bytes(size, "big")
+    return out[:dklen or size]
+
+def warm(names):
+    """Import the slow ones now, so that this does not count as the learner's time."""
+    for n in json.loads(names):
+        if n == "flask":
+            import flask, flask.testing
+            def serve(app, *a, **k): print(" * Your site is running. Try it in the small browser below.")
+            flask.Flask.run = serve            # the real one would wait for visitors forever
+            import hashlib, werkzeug.security as safe
+            if not hasattr(hashlib, "scrypt"):  # so use the other method, with few rounds, because it is slow in here
+                hashlib.pbkdf2_hmac = pbkdf2
+                safe.DEFAULT_PBKDF2_ITERATIONS = 1000
+                safe.generate_password_hash.__defaults__ = ("pbkdf2:sha256", 16)
+        if n == "pytest": import pytest
+        if n == "style": import pyflakes.checker, pycodestyle, black
+
+def run_tests(src, box, extra=""):
+    """What the command pytest does with this file. Returns (passed, failed, output)."""
+    import pytest
+    count = {"passed": 0, "failed": 0}
+    class Count:
+        def pytest_runtest_logreport(self, report):
+            if report.when == "call" or report.failed: count["passed" if report.passed else "failed"] += 1
+        def pytest_collectreport(self, report):
+            if report.failed: count["failed"] += 1
+    out, keep = io.StringIO(), (sys.stdout, sys.stderr, builtins.input, os.environ.get("COLUMNS"))
+    put(box, {"test_program.py": src + "\n\n" + extra})
+    os.environ["COLUMNS"] = "72"
+    sys.stdout = sys.stderr = out
+    def no_input(*a): raise RuntimeError("tests cannot wait for input()")
+    builtins.input = no_input
+    try:
+        with inside(box):
+            pytest.main(["-q", "--color=no", "--tb=short", "-p", "no:cacheprovider", "-p", "no:warnings", "-p", "no:unraisableexception", "test_program.py"], plugins=[Count()])
+    finally:
+        sys.stdout, sys.stderr, builtins.input = keep[:3]
+        if keep[3] is None: os.environ.pop("COLUMNS", None)
+        else: os.environ["COLUMNS"] = keep[3]
+        os.remove(os.path.join(box, "test_program.py"))
+    return count["passed"], count["failed"], out.getvalue().strip() + "\n"
+
+def lint(src):
+    """Style and simple mistakes, as flake8 finds them: a list of [line, message]."""
+    import ast, pycodestyle, pyflakes.checker
+    found = []
+    try: tree = ast.parse(src)
+    except SyntaxError as e: return [[e.lineno or 1, "Python cannot read this line: " + e.msg]]
+    for m in pyflakes.checker.Checker(tree, FILE).messages: found.append([m.lineno, m.message % m.message_args])
+    class Report(pycodestyle.BaseReport):
+        def error(self, line, offset, text, check):
+            if not self._ignore_code(text[:4]): found.append([line, text])
+    guide = pycodestyle.StyleGuide(max_line_length=88, ignore=["E203", "W291", "W292", "W391", "W503", "W504"], reporter=Report)
+    guide.input_file(FILE, lines=src.splitlines(keepends=True))
+    return sorted(found, key=lambda f: f[0])
+
+def tidy(src, mode):
+    if mode == "lint": return json.dumps(lint(src))
+    import black
+    try: return json.dumps({"code": black.format_str(src, mode=black.Mode())})
+    except Exception as e: return json.dumps({"error": str(e).splitlines()[0]})
+
+# ---------- a small browser for Flask apps ----------
+SITE = None      # the app from the last run, with its folder, so that its database lives on between visits
+
+def close_site():
+    global SITE
+    if SITE: shutil.rmtree(SITE["box"], ignore_errors=True)
+    SITE = None
+
+def find_app(ns):
+    if "flask" not in sys.modules: return None
+    return next((v for v in list(ns.values()) if isinstance(v, sys.modules["flask"].Flask)), None)
+
+def client(app):
+    app.logger.disabled = True
+    return app.test_client()
+
+def browse(method, path, form):
+    import flask
+    io_, problem = IO([]), []
+    if not SITE: return json.dumps({"gone": True})
+    def note(sender, exception, **k): problem.append(exception)
+    old = sys.stdout, sys.stderr, builtins.input
+    sys.stdout = sys.stderr = io_; builtins.input = io_.input
+    r, body = {"error": None}, {}
+    for k, v in json.loads(form): body.setdefault(k, []).append(v)
+    try:
+        with inside(SITE["box"]), flask.got_request_exception.connected_to(note, SITE["app"]):
+            answer = SITE["client"].open(path, method=method, data=body if method == "POST" else None, follow_redirects=True)
+            r.update(status=answer.status, type=answer.mimetype, text=answer.get_data(as_text=True) if answer.mimetype.startswith("text/") or answer.is_json or "svg" in answer.mimetype else "",
+                path=answer.request.full_path.rstrip("?"), hops=[h.status_code for h in answer.history])
+    except (Exception, NeedInput, TooMuch) as e: problem.append(e)
+    finally: sys.stdout, sys.stderr, builtins.input = old
+    if problem: r["error"] = explain(problem[0])
+    r["parts"] = io_.dump()
+    return json.dumps(r)
 
 def execute(src, io_, box, seed=0, name="__main__", steps=None):
     """Run src with io_ as its screen and keyboard. Returns (namespace, exception or None)."""
@@ -140,15 +266,34 @@ def execute(src, io_, box, seed=0, name="__main__", steps=None):
     if isinstance(err, SystemExit): err = None
     return ns, err
 
+def pictures(box):
+    """The .svg files that a program wrote, so that the page can show them."""
+    found = []
+    for folder, _, names in os.walk(box):
+        for n in sorted(names):
+            path = os.path.join(folder, n)
+            if n.endswith(".svg") and os.path.getsize(path) < 300000 and len(found) < 4:
+                with open(path, encoding="utf-8", errors="replace") as f: found.append([os.path.relpath(path, box), f.read()])
+    return found
+
 def go(src, inputs, seed, mode, on_need, files="{}"):
+    global SITE
+    close_site()
     io_ = IO(json.loads(inputs), on_need)
     steps = [] if mode == "trace" else None
-    box = tempfile.mkdtemp()
+    box, app, shown = tempfile.mkdtemp(), None, []
     try:
         put(box, json.loads(files))
         ns, err = execute(src, io_, box, seed, steps=steps)
-    finally: shutil.rmtree(box, ignore_errors=True)
-    r = {"parts": io_.dump(), "need": io_.need, "error": None, "steps": steps, "cut": None}
+        if steps is None and err is None and not io_.need:
+            app = find_app(ns)
+            if re.search(r"^(import|from) pytest\b", src, re.M) and re.search(r"^ *def test_", src, re.M):
+                io_.parts.append(("o", [("\n" if io_.parts else "") + "$ pytest\n" + run_tests(src, box)[2]]))
+        shown = pictures(box)
+    finally:
+        if not app: shutil.rmtree(box, ignore_errors=True)
+    if app: SITE = {"app": app, "client": client(app), "box": box}
+    r = {"parts": io_.dump(), "need": io_.need, "error": None, "steps": steps, "cut": None, "site": bool(app), "pictures": shown}
     if io_.need: pass
     elif isinstance(err, Enough): r["cut"] = "steps"
     elif isinstance(err, TooMuch): r["cut"] = "output"
@@ -168,7 +313,11 @@ def fail_if(io_, err, what):
         raise CheckFail(f"{what} stopped with {x['name']}{where}" + (f": {x['msg']}" if x['msg'] else "."))
 
 def check(src, checks, files="{}"):
+    close_site()
     given, box = json.loads(files), None      # each check gets a fresh folder, shared by everything it runs
+    def tests(extra=""):
+        r = Result(); r.passed, r.failed, r.out = run_tests(src, box, extra)
+        return r
     def read(name):
         path = os.path.join(box, name)
         if not os.path.isfile(path): raise CheckFail(f"Your program did not create {name}.")
@@ -196,12 +345,31 @@ def check(src, checks, files="{}"):
             c.out = io2.text("o")
             return c
         r.call = call
+        def web():
+            """A new visitor to their Flask app: v.get("/"), v.post("/", data={...}) or json={...}, and so on."""
+            app = find_app(ns)
+            if app is None: raise CheckFail("I could not find a Flask app. Keep the line app = Flask(__name__).")
+            app.testing = True                 # so that an error in a view reaches this check
+            visitor, v = client(app), Result()
+            def ask(method):
+                def visit(path, **k):
+                    io3, old, err = IO([]), (sys.stdout, builtins.input), None
+                    sys.stdout, builtins.input = io3, io3.input
+                    try:
+                        with inside(box): return visitor.open(path, method=method, **k)
+                    except (Exception, NeedInput, TooMuch) as e: err = e
+                    finally: sys.stdout, builtins.input = old
+                    fail_if(io3, err, f"{method} {path}")
+                return visit
+            for m in ("get", "post", "put", "patch", "delete"): setattr(v, m, ask(m.upper()))
+            return v
+        r.web = web
         return r
     results = []
     for label, code in json.loads(checks):
         box = tempfile.mkdtemp(); put(box, given)
         try:
-            exec(code, {"run": run, "read": read, "source": src, "folder": box})
+            exec(code, {"run": run, "read": read, "tests": tests, "lint": lambda: lint(src), "source": src, "folder": box})
             results.append([label, True, ""])
         except (CheckFail, AssertionError) as e: results.append([label, False, str(e)])
         except Exception as e: results.append([label, False, f"The check could not finish: {type(e).__name__}: {e}"])
@@ -239,6 +407,14 @@ const pack = files => {
   return new Blob([...out, ...index, end.buffer]);
 };
 let py;
+const have = new Set();
+const fetchPacks = async names => {
+  const missing = names.filter(n => !have.has(n));
+  const texts = await Promise.all(missing.map(async n => { const r = await fetch("${PYODIDE}packages/" + n + ".json"); if (!r.ok) throw new Error("the package " + n + " is missing"); return r.text(); }));
+  texts.forEach(t => py.globals.get("unpack")(t));
+  py.globals.get("warm")(JSON.stringify(missing));
+  missing.forEach(n => have.add(n));
+};
 const ready = (async () => {
   const { loadPyodide } = await import("${PYODIDE}pyodide.mjs");
   const lib = await fetch("${PYODIDE}stdlib.json");
@@ -253,12 +429,26 @@ onmessage = async ({ data: d }) => {
   await ready;
   if (!py) return;
   try {
-    const text = d.mode === "check"
+    if (d.packs.some(n => !have.has(n))) { postMessage({ id: d.id, packs: true }); await fetchPacks(d.packs); postMessage({ id: d.id, go: true }); }
+    const text = d.mode === "lint" || d.mode === "format" ? py.globals.get("tidy")(d.src, d.mode)
+      : d.mode === "browse" ? py.globals.get("browse")(d.method, d.path, JSON.stringify(d.form))
+      : d.mode === "check"
       ? py.globals.get("check")(d.src, JSON.stringify(d.checks), JSON.stringify(d.files || {}))
       : py.globals.get("go")(d.src, JSON.stringify(d.inputs), d.seed, d.mode, parts => postMessage({ id: d.id, need: JSON.parse(parts) }), JSON.stringify(d.files || {}));
     postMessage({ id: d.id, result: JSON.parse(text) });
   } catch (e) { postMessage({ id: d.id, crash: String(e.message || e).slice(-400) }); }
 };`;
+
+// Which packages a job needs. They are fetched the first time only, because most lessons do without.
+const packsFor = ({ mode, src = "", files, checks }) => {
+  const py = [src, ...Object.entries(files || {}).filter(([n]) => n.endsWith(".py")).map(f => f[1])].join("\n"), tests = JSON.stringify(checks || []);
+  const uses = names => new RegExp(`^\\s*(import|from)\\s+(${names})\\b`, "m").test(py);
+  const packs = [];
+  if (mode === "browse" || uses("flask|werkzeug|jinja2|markupsafe")) packs.push("flask");
+  if (uses("pytest") || /\btests\(/.test(tests)) packs.push("pytest");
+  if (mode === "lint" || mode === "format" || /\blint\(/.test(tests)) packs.push("style");
+  return packs.length ? ["shared", ...packs] : [];
+};
 
 const Python = {
   state: "off", bytes: 0, error: "", listeners: new Set(), job: null, n: 0,
@@ -278,6 +468,8 @@ const Python = {
       else if (d.failed) this.fail(d.failed);
       else if (this.job && d.id === this.job.id) {
         if (d.need) this.job.need = d.need;
+        else if (d.packs) { clearTimeout(this.job.timer); this.job.waiting?.(); }
+        else if (d.go) this.clock();
         else this.finish(d.crash ? { crash: d.crash } : { ok: d.result });
       }
     };
@@ -297,8 +489,10 @@ const Python = {
     if (this.job) return { stopped: true };
     return new Promise(done => {
       this.job = { ...job, id: ++this.n, done };
-      this.job.timer = setTimeout(() => this.stop("slow"), 8000);
-      this.worker.postMessage({ ...job, id: this.job.id });
+      this.clock();
+      const { waiting, ...plain } = job;
+      this.worker.postMessage({ ...plain, packs: packsFor(job), id: this.job.id });
     });
-  }
+  },
+  clock() { clearTimeout(this.job.timer); this.job.timer = setTimeout(() => this.stop("slow"), 8000); }
 };

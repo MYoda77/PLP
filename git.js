@@ -1,9 +1,12 @@
 // A small pretend Git for the practice terminal. It keeps files, a staging area, commits, branches and one remote.
-// Setup: { files: {name: text}, commits: ["message", ...] or null for no repository, remote: ["message", ...] }
+// Setup: { files: {name: text}, commits: ["message", ...] or null for no repository, remote: ["message", ...],
+//          story: ["git switch -c idea", ...]   commands that have run before the learner arrives,
+//          review: { who, wants: "file", ask: "text" }   a teammate who approves a pull request once that file is in it }
 class Git {
-  constructor({ files = {}, commits = null, remote = null } = {}) {
+  constructor({ files = {}, commits = null, remote = null, story = [], review = null } = {}) {
     this.work = { ...files }; this.index = {}; this.commits = {}; this.branches = {}; this.head = "main";
     this.repo = false; this.remote = null; this.n = 0; this.seen = {}; this.clones = remote && !commits ? remote : null;
+    this.merging = null; this.pr = null; this.review = review;
     if (commits) {
       this.repo = true;
       commits.forEach((msg, i) => { if (!i) this.index = { ...files }; this.make(msg); });
@@ -12,6 +15,7 @@ class Git {
         for (const m of remote) this.remote.main = this.team(m, this.remote.main);
       }
     }
+    story.forEach(c => this.run(c));
   }
   id() { this.n++; let h = 2166136261; for (const c of "commit" + this.n) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h = Math.imul(h ^ (h >>> 15), 2246822507) ^ (h >>> 13); return (h >>> 0).toString(16).padStart(8, "0").slice(0, 7); }
   tip(b = this.head) { return this.branches[b] || null; }
@@ -40,6 +44,7 @@ class Git {
     if (!words.length) return "";
     const [cmd, ...a] = words;
     if (cmd === "git") return this.git(a);
+    if (cmd === "gh") return this.gh(a);
     if (cmd === "ls") return Object.keys(this.work).sort().join("  ");
     if (cmd === "cat") return !a[0] ? "Usage: cat FILE" : this.work[a[0]] === undefined ? `cat: ${a[0]}: No such file` : this.work[a[0]].trimEnd();
     if (cmd === "rm") { if (this.work[a[0]] === undefined) return `rm: ${a[0] || ""}: No such file`; delete this.work[a[0]]; return ""; }
@@ -50,7 +55,7 @@ class Git {
       this.work[to[3]] = (to[2] === ">>" ? this.work[to[3]] || "" : "") + text;
       return "";
     }
-    if (cmd === "help") return "Here you can use: ls, cat FILE, rm FILE, echo \"text\" >> FILE, and git with\ninit, clone, status, add, restore, commit, log, diff, branch, switch, merge, remote, push, pull.";
+    if (cmd === "help") return "Here you can use: ls, cat FILE, rm FILE, echo \"text\" >> FILE, and git with\ninit, clone, status, add, restore, commit, log, diff, branch, switch, merge, remote, push, pull.\nThe tool from GitHub works too: gh pr create, gh pr view, gh pr merge.";
     return `${cmd}: command not found. Type help to see what works here.`;
   }
   git([sub, ...a]) {
@@ -72,6 +77,7 @@ class Git {
     const { staged, unstaged, untracked } = this.changes(), out = [`On branch ${this.head}`];
     const r = this.remote?.[this.head], mine = this.tip();
     if (this.seen[this.head] && r) { const s = this.seen[this.head], ahead = this.past(mine).filter(c => !this.past(s).includes(c)).length; if (ahead) out.push(`Your branch is ahead of 'origin/${this.head}' by ${ahead} commit${ahead > 1 ? "s" : ""}.`); }
+    if (this.merging) out.push("You are in the middle of a merge. Fix the conflicts, git add the files, then git commit.");
     if (!mine) out.push("No commits yet");
     if (staged.length) out.push("Changes to be committed:", ...staged.map(([k, n]) => `    ${k}: ${n}`));
     if (unstaged.length) out.push("Changes not staged for commit:", ...unstaged.map(([k, n]) => `    ${k}: ${n}`));
@@ -85,6 +91,7 @@ class Git {
     for (const n of names) {
       if (this.work[n] === undefined && this.index[n] === undefined) return `fatal: pathspec '${n}' did not match any files`;
       if (this.work[n] === undefined) delete this.index[n]; else this.index[n] = this.work[n];
+      this.merging?.added.add(n);
     }
     return "";
   }
@@ -102,6 +109,9 @@ class Git {
     const i = a.findIndex(x => /^-a?m$/.test(x));
     if (i < 0 || !a[i + 1]) return "Give the commit a message: git commit -m \"What you changed\"";
     if (a[i] === "-am" || a.includes("-a")) for (const [k, n] of this.changes().unstaged) if (k === "deleted") delete this.index[n]; else this.index[n] = this.work[n];
+    const open = this.merging && this.merging.files.filter(f => /^(<{7}|={7}|>{7})/m.test(this.index[f] || "") || this.merging.open.has(f) && !this.merging.added.has(f));
+    if (open?.length) return `error: ${open.join(", ")} still has a conflict. Fix it, then use git add.`;
+    if (this.merging) { const id = this.make(a[i + 1], this.merging.from); this.merging = null; return `[${this.head} ${id}] ${a[i + 1]}`; }
     const n = this.changes().staged.length;
     if (!n) return this.do_status();
     const id = this.make(a[i + 1]);
@@ -141,6 +151,7 @@ class Git {
     if (fresh) { const e = this.do_branch([b]); if (e) return e; this.head = b; return `Switched to a new branch '${b}'`; }
     if (!this.branches[b]) return `fatal: invalid reference: ${b}`;
     if (b === this.head) return `Already on '${b}'`;
+    if (this.merging) return "error: finish the merge first, or give up with git merge --abort.";
     const c = this.changes();
     if (c.staged.length || c.unstaged.length) return "error: you have changes that are not committed. Commit them before you switch.";
     this.move(this.branches[b]); this.head = b; return `Switched to branch '${b}'`;
@@ -152,18 +163,33 @@ class Git {
     const mine = this.tip(), past = this.past(mine);
     if (past.includes(c)) return "Already up to date.";
     if (this.past(c).includes(mine)) { this.move(c); this.branches[this.head] = c; return "Fast-forward"; }
-    const base = this.tree(this.past(c).find(x => past.includes(x))), A = this.tree(mine), B = this.tree(c), out = {};
+    const base = this.tree(this.past(c).find(x => past.includes(x))), A = this.tree(mine), B = this.tree(c), out = {}, clash = [];
     for (const n of new Set([...Object.keys(A), ...Object.keys(B)])) {
       if (A[n] === B[n] || B[n] === base[n]) { if (A[n] !== undefined) out[n] = A[n]; }
       else if (A[n] === base[n]) { if (B[n] !== undefined) out[n] = B[n]; }
-      else return `CONFLICT in ${n}: both sides changed it. Real Git would ask you to choose. This practice terminal undoes the merge.`;
+      else { clash.push(n); out[n] = Git.mark(A[n] ?? "", B[n] ?? "", msg.match(/'(.*)'/)[1]); }
     }
     const keep = { ...this.work };
     for (const n in this.index) if (out[n] === undefined) delete keep[n];
-    this.work = { ...keep, ...out }; this.index = out; this.make(msg, c);
+    this.work = { ...keep, ...out }; this.index = out;
+    if (clash.length) {
+      for (const n of clash) if (A[n] === undefined) delete this.index[n]; else this.index[n] = A[n];
+      this.merging = { from: c, files: clash, open: new Set(clash), added: new Set() };
+      return `${clash.map(n => `CONFLICT (content): Merge conflict in ${n}`).join("\n")}\nAutomatic merge failed; fix conflicts and then commit the result.`;
+    }
+    this.make(msg, c);
     return "Merge made by the 'ort' strategy.";
   }
+  // both versions of the lines that differ, between the marks that real Git uses
+  static mark(a, b, theirs) {
+    const x = a.split("\n"), y = b.split("\n"); let i = 0, j = 0;
+    while (i < x.length - 1 && i < y.length - 1 && x[i] === y[i]) i++;
+    while (j < x.length - i && j < y.length - i && x[x.length - 1 - j] === y[y.length - 1 - j]) j++;
+    return [...x.slice(0, i), "<<<<<<< HEAD", ...x.slice(i, x.length - j), "=======", ...y.slice(i, y.length - j), ">>>>>>> " + theirs, ...x.slice(x.length - j)].join("\n");
+  }
   do_merge(a) {
+    if (a[0] === "--abort") { if (!this.merging) return "fatal: there is no merge to abort"; this.merging = null; this.index = { ...this.tree() }; Object.assign(this.work, this.index); return ""; }
+    if (this.merging) return "error: you are in the middle of a merge already.";
     if (!this.branches[a[0]]) return `merge: ${a[0] || ""} - not something we can merge`;
     const c = this.changes(); if (c.staged.length || c.unstaged.length) return "error: commit your changes before you merge.";
     return this.join(this.branches[a[0]], `Merge branch '${a[0]}'`);
@@ -181,6 +207,30 @@ class Git {
     if (there === this.branches[b]) { this.seen[b] = there; return "Everything up-to-date"; }
     if (there && !this.past(this.branches[b]).includes(there)) return "! [rejected] The remote has commits that you do not have.\nhint: run git pull first, then push again.";
     this.remote[b] = this.seen[b] = this.branches[b]; return `To ${this.remote.url}\n   ${b} -> ${b}`;
+  }
+  gh([what, sub, ...a]) {
+    if (what !== "pr") return "Here, gh knows: gh pr create --title \"...\", gh pr view, gh pr merge.";
+    if (!this.remote) return "no remote yet: push your branch first";
+    const p = this.pr;
+    if (sub === "create") {
+      const t = a.indexOf("--title"), title = t < 0 ? "" : a[t + 1];
+      if (this.head === "main") return "You are on main. A pull request comes from another branch.";
+      if (!this.remote[this.head]) return `GitHub does not know this branch yet. Push it first: git push -u origin ${this.head}`;
+      if (p && p.state === "OPEN") return `There is an open pull request for ${p.branch} already. New pushes are added to it.`;
+      if (!title) return "Give it a title: gh pr create --title \"What this changes\"";
+      this.pr = { branch: this.head, title, state: "OPEN" }; return "https://github.com/you/project/pull/1";
+    }
+    if (!p) return "no pull requests found";
+    const ok = !this.review || this.commits[this.remote[p.branch]].files[this.review.wants] !== undefined;
+    if (sub === "view") return `${p.title}  #1\n${p.state}: ${p.branch} into main${this.review ? `\n\n${this.review.who}: ${this.review.ask}${ok ? `\n${this.review.who}: Thank you, approved!` : ""}` : ""}`;
+    if (sub === "merge") {
+      if (p.state === "MERGED") return "This pull request was merged already.";
+      if (!ok) return `The review asks for changes. Read it with gh pr view.`;
+      const id = this.id(), there = this.remote.main, from = this.remote[p.branch];
+      this.commits[id] = { id, msg: `Merge pull request #1: ${p.title}`, parents: [there, from], files: { ...this.tree(there), ...this.tree(from) } };
+      this.remote.main = id; p.state = "MERGED"; return "Merged pull request #1. It is on GitHub now. Your own main does not have it until you pull.";
+    }
+    return "Here, gh pr knows: create, view and merge.";
   }
   do_pull() {
     if (!this.remote) return "fatal: no remote yet.";
