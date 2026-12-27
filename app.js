@@ -6,7 +6,7 @@ const LEVELS = [
   { n: 3, id: "intermediate", name: "Intermediate", title: "Build things for other people" },
   { n: 4, id: "advanced", name: "Advanced", title: "Find answers in data" },
   { n: 5, id: "expert", name: "Expert", title: "Understand how it all works" },
-  { n: 6, id: "ai-foundations", name: "AI foundations", title: "See how AI learns", trial: "The first lessons are here to try. The third one opens in Google Colab. More are on the way." }
+  { n: 6, id: "ai-foundations", name: "AI foundations", title: "See how AI learns", colab: true }
 ].map(v => { const all = COURSE.filter(l => (l.level || 1) === v.n); return { ...v, all, path: all.filter(l => !l.shelf), shelf: all.filter(l => l.shelf) }; });
 const levelOf = l => LEVELS[(l.level || 1) - 1];
 const number = l => levelOf(l).path.filter(x => !x.project && !x.test).indexOf(l) + 1;
@@ -317,7 +317,7 @@ const nextLink = lesson => {
 let resize = null;
 const pathPage = v => {
   const PATH = v.path, SHELF = v.shelf, n = nextLesson(v), started = v.all.some(share);
-  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${v.trial || `${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here.`}</p>${P.placed ? "" : `<p>Know some Python already? <a href="#placement">Find your level in ten minutes</a></p>`}</div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">${COURSE.every(isDone) ? "You finished the whole path!" : "Level done."} Open the playground</a>`}</div><div class="trail"></div></div></div>
+  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here${v.colab ? ", and the larger networks train in Google Colab" : ""}.</p>${P.placed ? "" : `<p>Know some Python already? <a href="#placement">Find your level in ten minutes</a></p>`}</div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">${COURSE.every(isDone) ? "You finished the whole path!" : "Level done."} Open the playground</a>`}</div><div class="trail"></div></div></div>
   ${SHELF.length ? `<div class="wrap"><section><h2>More projects</h2><p>Pick any you like. Each one says which lesson to do first.</p><ul class="shelf">${SHELF.map(l => { const wait = l.needs.map(k => byId[k]).filter(k => !isDone(k)); return `<li><a href="#${l.id}"><h3>${esc(l.title)}</h3><span>${esc(l.short)}</span></a><p class="${isDone(l) ? "win" : "soft"}">${isDone(l) ? "Done" : wait.length ? "After " + esc(wait.map(k => k.title).join(" and ")) : "Ready to start"}</p></li>`; }).join("")}</ul></section></div>` : ""}`;
   const trail = main.querySelector(".trail");
   let was = 0;
