@@ -6,7 +6,7 @@ const LEVELS = [
   { n: 3, id: "intermediate", name: "Intermediate", title: "Build things for other people" },
   { n: 4, id: "advanced", name: "Advanced", title: "Find answers in data" },
   { n: 5, id: "expert", name: "Expert", title: "Understand how it all works" },
-  { n: 6, id: "ai-foundations", name: "AI foundations", title: "See how AI learns", trial: "The first lessons are here to try. More are on the way." }
+  { n: 6, id: "ai-foundations", name: "AI foundations", title: "See how AI learns", trial: "The first lessons are here to try. The third one opens in Google Colab. More are on the way." }
 ].map(v => { const all = COURSE.filter(l => (l.level || 1) === v.n); return { ...v, all, path: all.filter(l => !l.shelf), shelf: all.filter(l => l.shelf) }; });
 const levelOf = l => LEVELS[(l.level || 1) - 1];
 const number = l => levelOf(l).path.filter(x => !x.project && !x.test).indexOf(l) + 1;
@@ -346,7 +346,7 @@ const pathPage = v => {
   resize = new ResizeObserver(draw); resize.observe(trail); draw();
 };
 const lessonPage = l => {
-  main.innerHTML = `<div class="lede"><div class="wrap"><h1>${esc(l.title)}</h1><p>${esc(l.short)}</p></div></div><div class="wrap">
+  main.innerHTML = `<div class="lede"><div class="wrap"><h1>${esc(l.title)}</h1><p>${esc(l.short)}</p>${l.exercises.filter(e => e.colab).map(e => `<a class="btn go" style="margin-top:16px" href="${COLAB}${e.colab}.ipynb" target="_blank" rel="noopener">Open the notebook in Colab</a>`).join("")}</div></div><div class="wrap">
   <section>${l.text.map(t => `<p>${rich(t)}</p>`).join("")}${l.steps ? `<ol class="steps">${l.steps.map(s => `<li>${rich(s)}</li>`).join("")}</ol>` : ""}</section>
   ${(l.samples || []).map(s => `<section><h2>${esc(s.title)}</h2><p>${rich(s.text)}</p><pre class="sol">${s.python ? paint(s.code) : esc(s.code)}</pre>${s.out ? `<p style="margin-bottom:6px">It prints:</p><pre class="sol">${esc(s.out)}</pre>` : ""}</section>`).join("")}
   ${l.example ? `<section><h2>See it work</h2><p>${rich(l.note)}</p><div id="ex0"></div></section>` : ""}
