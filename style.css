@@ -135,3 +135,4 @@ input[type=range]{flex:1 1 160px;padding:0;border:0;accent-color:var(--btn);back
 .site label{font:15px var(--mono);color:var(--soft)}
 .pageview{background:#fff;color:#111;padding:16px;min-height:120px;max-height:460px;overflow:auto}
 .site .log{padding:10px 12px;border-top:1.5px solid var(--line)}.site .log p{margin:0}.site .log pre{margin-top:8px}
+.colab .ask{align-items:center;margin:0;padding:12px 14px}.colab .ask input{flex:1 1 200px}

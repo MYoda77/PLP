@@ -5,7 +5,8 @@ const LEVELS = [
   { n: 2, id: "advanced-beginner", name: "Advanced beginner", title: "Build things that last" },
   { n: 3, id: "intermediate", name: "Intermediate", title: "Build things for other people" },
   { n: 4, id: "advanced", name: "Advanced", title: "Find answers in data" },
-  { n: 5, id: "expert", name: "Expert", title: "Understand how it all works" }
+  { n: 5, id: "expert", name: "Expert", title: "Understand how it all works" },
+  { n: 6, id: "ai-foundations", name: "AI foundations", title: "See how AI learns", trial: "The first lessons are here to try. More are on the way." }
 ].map(v => { const all = COURSE.filter(l => (l.level || 1) === v.n); return { ...v, all, path: all.filter(l => !l.shelf), shelf: all.filter(l => l.shelf) }; });
 const levelOf = l => LEVELS[(l.level || 1) - 1];
 const number = l => levelOf(l).path.filter(x => !x.project && !x.test).indexOf(l) + 1;
@@ -316,8 +317,8 @@ const nextLink = lesson => {
 let resize = null;
 const pathPage = v => {
   const PATH = v.path, SHELF = v.shelf, n = nextLesson(v), started = v.all.some(share);
-  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here.</p>${P.placed ? "" : `<p>Know some Python already? <a href="#placement">Find your level in ten minutes</a></p>`}</div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">${COURSE.every(isDone) ? "You finished the whole path!" : "Level done."} Open the playground</a>`}</div><div class="trail"></div></div></div>
-  <div class="wrap"><section><h2>More projects</h2><p>Pick any you like. Each one says which lesson to do first.</p><ul class="shelf">${SHELF.map(l => { const wait = l.needs.map(k => byId[k]).filter(k => !isDone(k)); return `<li><a href="#${l.id}"><h3>${esc(l.title)}</h3><span>${esc(l.short)}</span></a><p class="${isDone(l) ? "win" : "soft"}">${isDone(l) ? "Done" : wait.length ? "After " + esc(wait.map(k => k.title).join(" and ")) : "Ready to start"}</p></li>`; }).join("")}</ul></section></div>`;
+  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${v.trial || `${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here.`}</p>${P.placed ? "" : `<p>Know some Python already? <a href="#placement">Find your level in ten minutes</a></p>`}</div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">${COURSE.every(isDone) ? "You finished the whole path!" : "Level done."} Open the playground</a>`}</div><div class="trail"></div></div></div>
+  ${SHELF.length ? `<div class="wrap"><section><h2>More projects</h2><p>Pick any you like. Each one says which lesson to do first.</p><ul class="shelf">${SHELF.map(l => { const wait = l.needs.map(k => byId[k]).filter(k => !isDone(k)); return `<li><a href="#${l.id}"><h3>${esc(l.title)}</h3><span>${esc(l.short)}</span></a><p class="${isDone(l) ? "win" : "soft"}">${isDone(l) ? "Done" : wait.length ? "After " + esc(wait.map(k => k.title).join(" and ")) : "Ready to start"}</p></li>`; }).join("")}</ul></section></div>` : ""}`;
   const trail = main.querySelector(".trail");
   let was = 0;
   const draw = () => {
@@ -331,11 +332,11 @@ const pathPage = v => {
       d += ` H${right ? w - edge + E : edge - E}`;
       if (r < rows - 1) d += ` a${R} ${gap / 2} 0 0 ${right ? 1 : 0} 0 ${gap}`;
     }
-    const hy = y0 + (rows - 1) * gap, hx = Math.max(46, edge - R - E + 4);
-    d += ` H${hx + 16}`;
+    const hy = y0 + (rows - 1) * gap, toRight = rows % 2 === 1, hx = Math.max(46, edge - R - E + 4);   // the head is where the last row ends
+    d += ` H${toRight ? w - hx - 16 : hx + 16}`;
     trail.style.height = (rows - 1) * gap + y0 + 118 + "px";
     trail.innerHTML = `<svg aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${d}" stroke="#b98a00" stroke-opacity=".45" stroke-width="40" transform="translate(0 9)"/><path d="${d}" stroke="#123f78" stroke-width="42"/><path d="${d}" stroke="#1f5fa8" stroke-width="32"/><path d="${d}" stroke="#4e93dc" stroke-width="13" stroke-dasharray="1 25"/></g>
-      <g transform="translate(${hx} ${hy})"><path d="M-30 6h-15m0 0l-8-6m8 6l-8 6" stroke="#c8321c" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M34-21C10-31-34-28-34 1S8 32 34 21z" fill="#1f5fa8" stroke="#123f78" stroke-width="5"/><circle cx="-4" cy="-10" r="9" fill="#fff"/><circle cx="-7" cy="-10" r="4.500" fill="#14213a"/><path d="M-29 9q14 8 30 4" stroke="#123f78" stroke-width="3" fill="none" stroke-linecap="round"/></g></svg>`
+      <g transform="translate(${toRight ? w - hx : hx} ${hy})${toRight ? " scale(-1 1)" : ""}"><path d="M-30 6h-15m0 0l-8-6m8 6l-8 6" stroke="#c8321c" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M34-21C10-31-34-28-34 1S8 32 34 21z" fill="#1f5fa8" stroke="#123f78" stroke-width="5"/><circle cx="-4" cy="-10" r="9" fill="#fff"/><circle cx="-7" cy="-10" r="4.500" fill="#14213a"/><path d="M-29 9q14 8 30 4" stroke="#123f78" stroke-width="3" fill="none" stroke-linecap="round"/></g></svg>`
       + PATH.map((l, i) => { const [x, y] = at(i), s = share(l), r = Math.floor(i / cols);
         const lw = cols > 2 ? Math.min(176, step - 10) : Math.min(180, w / 2 - 47);
         const bend = i % cols === cols - 1 && r < rows - 1;   // keep this label clear of the snake's turn
@@ -353,9 +354,9 @@ const lessonPage = l => {
   ${l.quiz ? `<section id="quiz"><h2>${l.test ? "The questions" : "Quick quiz"}</h2><div></div></section>` : ""}${l.extra ? `<p>${rich(l.extra)}</p>` : ""}
   <div data-next>${nextLink(l)}</div></div>`;
   if (l.example) lab(main.querySelector("#ex0"), { id: l.id + "-example", label: "Example code", starter: l.example, files: l.files });
-  l.exercises.forEach(e => (e.git ? gitLab : lab)(main.querySelector("#lab-" + e.id), { id: e.id, label: "Code for " + e.title, starter: e.starter, lesson: l, ex: e }));
+  l.exercises.forEach(e => (e.git ? gitLab : e.colab ? colabLab : lab)(main.querySelector("#lab-" + e.id), { id: e.id, label: "Code for " + e.title, starter: e.starter, lesson: l, ex: e }));
   if (l.quiz) quiz(main.querySelector("#quiz div"), l);
-  if (l.example || l.exercises.some(e => !e.git)) Python.start();
+  if (l.example || l.exercises.some(e => !e.git && !e.colab)) Python.start();
 };
 const shuffled = list => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const answers = (q, i) => shuffled(q.a.map((a, j) => `<button data-q="${i}" data-j="${j}">${rich(a)}</button>`)).join("");
@@ -476,6 +477,28 @@ const gitLab = (box, { id, lesson, ex }) => {
   box.querySelector('[data-a="over"]').onclick = () => { lines = []; store(); replay(); input.focus(); };
   helper(box, box.querySelector('[data-a="ask"]'), () => `The exercise, in a practice terminal that knows only basic Git commands: ${ex.task}\n\nThe terminal so far:\n${screen.innerText.slice(-2500) || "(nothing typed yet)"}\n\nTasks: ${[...box.querySelectorAll(".checks li")].map(x => x.innerText.trim()).join("; ")}`);
   replay();
+};
+
+/* ---------- lessons in Google Colab: the notebook ends with a code, such as 876-18ed. It holds the score and a check sum ---------- */
+const COLAB = "https://colab.research.google.com/github/MYoda77/PLP/blob/main/notebooks/";
+const colabScore = (id, text) => {
+  const m = /^\s*(\d+)\s*-\s*([0-9a-f]{4})\s*$/i.exec(text); if (!m) return null;
+  let sum = 7; for (const c of `${id}:${m[1]}`) sum = (sum * 31 + c.charCodeAt(0)) % 46656;
+  return sum === parseInt(m[2], 16) ? m[1] / 10 : null;
+};
+const colabLab = (box, { id, lesson, ex }) => {
+  box.className = "lab colab";
+  box.innerHTML = `<div class="row"><a class="btn go" href="${COLAB}${ex.colab}.ipynb" target="_blank" rel="noopener">Open the notebook in Colab</a><a class="btn" href="${COLAB}solutions/${ex.colab}.ipynb" target="_blank" rel="noopener">Open the solution</a></div><form class="ask"><label for="code-${id}">Code from the notebook</label><input id="code-${id}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="It looks like 123-4abc"><button class="go">Check the code</button></form><div class="out" aria-live="polite" hidden></div>`;
+  const input = box.querySelector("input"), out = box.querySelector(".out");
+  const show = score => { out.hidden = false; out.innerHTML = `<p class="win" style="margin:0">Solved, with ${score}% ${esc(ex.unit)}. ${ex.points || 10} points.</p>`; };
+  const before = P.code[id]?.s || "";
+  if (P.done[id] && colabScore(ex.colab, before) !== null) { input.value = before; show(colabScore(ex.colab, before)); }
+  box.querySelector("form").onsubmit = e => {
+    e.preventDefault();
+    const score = colabScore(ex.colab, input.value);
+    if (score === null) { out.hidden = false; out.innerHTML = `<p class="err" style="margin:0">${input.value.trim() ? "That code does not fit this lesson. Copy the whole code from the last line of the notebook." : "Run the last cell of the notebook, and type its code here."}</p>`; return; }
+    P.code[id] = { s: input.value.trim(), t: Date.now() }; save(); show(score); finish(id, lesson); box.previousElementSibling?.querySelector(".state")?.replaceChildren("Solved");
+  };
 };
 
 /* ---------- help from Claude, where the page is opened in Claude ---------- */

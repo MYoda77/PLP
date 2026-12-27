@@ -25,7 +25,7 @@ const only = process.argv[2] && Number(process.argv[2]);   // npm test -- 3 chec
 const problems = [], ids = new Set();
 const fail = (...a) => problems.push(a.join(" "));
 let solved = 0, asked = 0;
-const pages = new Set(["path", "playground", "progress", "review", "placement", "beginner", "advanced-beginner", "intermediate", "advanced", "expert"]);   // names app.js uses in the address
+const pages = new Set(["path", "playground", "progress", "review", "placement", "beginner", "advanced-beginner", "intermediate", "advanced", "expert", "ai-foundations"]);   // names app.js uses in the address
 for (const l of COURSE) {
   if (pages.has(l.id)) fail("this id is taken already:", l.id);
   pages.add(l.id);
@@ -38,7 +38,10 @@ for (const l of COURSE) {
   for (const e of l.exercises) {
     if (ids.has(e.id)) fail("two exercises share the id", e.id);
     ids.add(e.id);
-    if (e.git) {
+    if (e.colab) {
+      const books = [`${e.colab}.ipynb`, `solutions/${e.colab}.ipynb`].map(n => JSON.parse(readFileSync(new URL("notebooks/" + n, root), "utf8")).cells.map(c => c.source.join("")).join("\n"));
+      if (!books.every(b => b.includes(`f"${e.colab}:{_score}"`))) fail(e.id, "the notebook gives a code for another lesson");
+    } else if (e.git) {
       const start = new Git(e.git), end = new Git(e.git);
       e.solution.split("\n").forEach(c => end.run(c));
       if (e.tasks.every(t => t[1](start))) fail(e.id, "is finished before it starts");
