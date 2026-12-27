@@ -24,6 +24,7 @@ const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1)
    missed:{ variables: 2 }                                         wrong first answers in the last quiz
    review:{ "variables.0": { n: 1, due: "2026-02-03" } }           when a quiz question comes back, and how often it went well
    days:  { "2026-01-31": 1 }                                      days with a review
+   placed:{ n: 3, right: [6, 5, 2], missed: ["joins"], t: time }   the result of the placement test, if it was taken
    epoch: goes up on "start again", so an old copy cannot bring progress back */
 const KEY = "python-path-v1";
 const blank = (epoch = 0) => ({ epoch, done: {}, code: {}, missed: {}, review: {}, days: {} });
@@ -40,6 +41,7 @@ const merge = (a, b) => {
   m.missed = { ...b.missed, ...a.missed };
   m.code = { ...b.code };
   for (const k in a.code) if (!m.code[k] || a.code[k].t >= m.code[k].t) m.code[k] = a.code[k];
+  const placed = [a.placed, b.placed].filter(Boolean).sort((x, y) => y.t - x.t)[0]; if (placed) m.placed = placed;
   return m;
 };
 let P = blank(), cloud = null, cloudState = "local", timer;
@@ -64,7 +66,7 @@ const savedText = () => ({ saved: "Your progress is saved to your account, so it
     const before = JSON.stringify(P.done);
     P = merge(P, snap.exists ? JSON.parse(JSON.stringify(snap.data())) : {});
     keep(); cloud = doc; await push();
-    if (before !== JSON.stringify(P.done) && !byId[view] && view !== "playground") render();
+    if (before !== JSON.stringify(P.done) && !byId[view] && !["playground", "placement"].includes(view)) render();
     showDue();
   } catch { setCloud("local"); }
 })();
@@ -73,8 +75,14 @@ const parts = l => [...l.exercises.map(e => e.id), ...(l.quiz ? ["quiz:" + l.id]
 const share = l => parts(l).filter(k => P.done[k]).length / parts(l).length;
 const isDone = l => share(l) === 1;
 const nextLesson = (v = nowLevel()) => v.all.find(l => !isDone(l));
-// the level to open: the highest one that has been started, or the next one once a level test is passed
-const nowLevel = () => { let v = LEVELS[0]; for (const x of LEVELS) if (x.all.some(share) || x.n > 1 && isDone(LEVELS[x.n - 2].path.at(-1))) v = x; return v; };
+const passed = v => isDone(v.path.at(-1));
+// the level to open: where the placement test sent you, and on from there with each level test that is passed.
+// Without a placement: the highest one that has been started, or the next one once a level test is passed
+const nowLevel = () => {
+  if (P.placed) return LEVELS.slice(P.placed.n - 1).find(x => !passed(x)) || LEVELS.at(-1);
+  let v = LEVELS[0]; for (const x of LEVELS) if (x.all.some(share) || x.n > 1 && passed(LEVELS[x.n - 2])) v = x;
+  return v;
+};
 const points = () => COURSE.reduce((n, l) => n + l.exercises.reduce((m, e) => m + (P.done[e.id] ? e.points || 10 : 0), 0) + (P.done["quiz:" + l.id] ? 10 : 0), 0);
 const streak = () => {
   const days = new Set([...Object.values(P.done), ...Object.keys(P.days)]), d = new Date();
@@ -308,7 +316,7 @@ const nextLink = lesson => {
 let resize = null;
 const pathPage = v => {
   const PATH = v.path, SHELF = v.shelf, n = nextLesson(v), started = v.all.some(share);
-  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here.</p></div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">${COURSE.every(isDone) ? "You finished the whole path!" : "Level done."} Open the playground</a>`}</div><div class="trail"></div></div></div>
+  main.innerHTML = `<div class="hero"><div class="wrap"><div class="tabs">${LEVELS.map(x => `<a href="#${x.id}"${x === v ? ' aria-current="true"' : ""}>${x.name} <small>${x.all.filter(isDone).length}/${x.all.length}</small></a>`).join("")}</div><div class="top"><div><h1>${v.title}</h1><p>${PATH.filter(number).length} lessons, ${v.all.filter(l => l.project).length} projects and a test. Your code runs right here.</p>${P.placed ? "" : `<p>Know some Python already? <a href="#placement">Find your level in ten minutes</a></p>`}</div>${n ? `<a class="btn go" href="#${n.id}">${started ? "Continue" : "Start"}: ${esc(n.title)}</a>` : `<a class="btn go" href="#playground">${COURSE.every(isDone) ? "You finished the whole path!" : "Level done."} Open the playground</a>`}</div><div class="trail"></div></div></div>
   <div class="wrap"><section><h2>More projects</h2><p>Pick any you like. Each one says which lesson to do first.</p><ul class="shelf">${SHELF.map(l => { const wait = l.needs.map(k => byId[k]).filter(k => !isDone(k)); return `<li><a href="#${l.id}"><h3>${esc(l.title)}</h3><span>${esc(l.short)}</span></a><p class="${isDone(l) ? "win" : "soft"}">${isDone(l) ? "Done" : wait.length ? "After " + esc(wait.map(k => k.title).join(" and ")) : "Ready to start"}</p></li>`; }).join("")}</ul></section></div>`;
   const trail = main.querySelector(".trail");
   let was = 0;
@@ -408,6 +416,44 @@ const reviewPage = () => {
   const now = dueNow(); now.length ? play(now.slice(0, 10)) : idle("Nothing to review today");
 };
 
+/* ---------- placement test: a few questions per level, until a level is too hard ---------- */
+const placementPage = () => {
+  const stages = LEVELS.map(v => PLACEMENT.filter(q => levelOf(byId[q.lesson]) === v)).filter(s => s.length);
+  main.innerHTML = `<div class="lede"><div class="wrap"><h1>Placement test</h1><p>Find out where to start, so that you can skip what you already know.</p></div></div><div class="wrap"><div id="cards"></div></div>`;
+  const box = main.querySelector("#cards");
+  const intro = () => {
+    box.innerHTML = `<p>There are ${stages[0].length} questions for each level, from easy to hard. It ends at the first level that is still new to you, so most people see only a part of them.</p><p>Read the code, and do not run it. When you are not sure, say so. A lucky guess only brings you to lessons that are too hard.</p><div class="row"><button class="go" data-go>Start the test</button><a class="btn" href="#path">Back to the path</a></div>`;
+    box.onclick = e => { if (e.target.closest("[data-go]")) play(); };
+  };
+  const play = () => {
+    let stage = 0, i = 0; const right = [0], missed = [];
+    const card = () => {
+      const q = stages[stage][i];
+      box.innerHTML = `<p class="soft">${levelOf(byId[q.lesson]).name}, question ${i + 1} of ${stages[stage].length}</p><fieldset class="q"><legend tabindex="-1">${rich(q.q)}</legend>${q.code ? `<pre>${paint(q.code)}</pre>` : ""}<div class="opts">${answers(q, 0)}<button data-j="-1">I don't know</button></div></fieldset>`;
+      if (stage + i) { box.querySelector("legend").focus({ preventScroll: true }); if (box.getBoundingClientRect().top < 0) box.scrollIntoView(); }
+      box.onclick = e => {
+        const b = e.target.closest("[data-j]"); if (!b) return;
+        if (+b.dataset.j === q.c) right[stage]++; else missed.push(q.lesson);
+        if (++i < stages[stage].length) return card();
+        if (right[stage] >= PLACEMENT_PASS && stage + 1 < stages.length) { stage++; i = 0; right.push(0); return card(); }
+        P.placed = { n: right.filter(r => r >= PLACEMENT_PASS).length + 1, right, missed, t: Date.now() }; save(); result(); scrollTo(0, 0);
+      };
+    };
+    card();
+  };
+  const result = () => {
+    const { n, right, missed } = P.placed, v = LEVELS[n - 1], next = nextLesson(v), qs = PLACEMENT.filter(q => missed.includes(q.lesson));
+    const early = qs.filter(q => levelOf(byId[q.lesson]).n < n);
+    box.innerHTML = `<h2 tabindex="-1">Start at ${v.name}</h2><p style="margin-top:12px">${right.map((r, k) => `${LEVELS[k].name}: ${r} of ${stages[k].length}`).join(". ")}.${n > 1 ? " The levels before it stay open, in case you want to look something up." : ""}</p>
+    ${early.length ? `<p>Have a quick look at ${early.map(q => `<a href="#${q.lesson}">${esc(byId[q.lesson].title)}</a>`).join(", ").replace(/, (?=[^,]*$)/, " and ")} first, because you missed ${early.length > 1 ? "those questions" : "that question"}.</p>` : ""}
+    <div class="row">${next ? `<a class="btn go" href="#${next.id}">Start: ${esc(next.title)}</a>` : ""}<a class="btn" href="#${v.id}">See the path</a><button data-go>Take the test again</button></div>
+    ${qs.length ? `<section style="margin-top:44px"><h2>The questions you missed</h2>${qs.map(q => `<div class="q"><p><b>${rich(q.q)}</b></p>${q.code ? `<pre>${paint(q.code)}</pre>` : ""}<p>The answer is ${q.prints ? `<code>${esc(q.a[q.c])}</code>` : `“${rich(q.a[q.c])}”`}. ${rich(q.why)} Lesson: <a href="#${q.lesson}">${esc(byId[q.lesson].title)}</a></p></div>`).join("")}</section>` : ""}`;
+    box.querySelector("h2").focus({ preventScroll: true });
+    box.onclick = e => { if (e.target.closest("[data-go]")) play(); };
+  };
+  P.placed ? result() : intro();
+};
+
 /* ---------- practice terminal for Git ---------- */
 const gitLab = (box, { id, lesson, ex }) => {
   box.className = "lab git";
@@ -482,6 +528,7 @@ const progressPage = () => {
   <div class="wrap">${LEVELS.map(v => `<section><h2>${v.name}</h2><ul class="prog">${v.all.map(l => `<li><a href="#${l.id}">${esc(l.title)}</a><i style="--p:${Math.round(share(l) * 100)}%"></i><span>${parts(l).filter(k => P.done[k]).length}/${parts(l).length}</span></li>`).join("")}</ul></section>`).join("")}
   ${shaky.length ? `<section><h2>Worth another look</h2><p>You missed a question in ${shaky.length === 1 ? "this quiz" : "these quizzes"}: ${shaky.map(l => `<a href="#${l.id}">${esc(l.title)}</a>`).join(", ")}.</p></section>` : ""}
   <section><h2>Badges</h2><ul class="badges">${COURSE.map(l => `<li>${badge(l, isDone(l))}<b>${esc(l.badge)}</b><small>${isDone(l) ? "Earned" : "Finish " + esc(l.title)}</small></li>`).join("")}</ul></section>
+  <section><h2>Placement test</h2><p>${P.placed ? `It sent you to ${LEVELS[P.placed.n - 1].name}. <a href="#placement">See the result, or take it again</a>` : `<a href="#placement">Find out which level fits you</a>`}</p></section>
   <p class="soft" id="saved">${savedText()}</p><div class="row"><button id="again">Start again from zero</button></div></div>`;
   const b = main.querySelector("#again");
   b.onclick = () => {
@@ -494,9 +541,9 @@ const render = () => {
   resize?.disconnect(); resize = null; Python.stop();
   const h = location.hash.slice(1);
   const level = LEVELS.find(v => v.id === h);
-  view = byId[h] || ["playground", "progress", "review"].includes(h) ? h : "path"; showDue();
+  view = byId[h] || ["playground", "progress", "review", "placement"].includes(h) ? h : "path"; showDue();
   document.querySelectorAll("nav a").forEach(a => a.hash.slice(1) === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
-  byId[view] ? lessonPage(byId[view]) : ({ playground: playPage, progress: progressPage, review: reviewPage, path: () => pathPage(level || nowLevel()) })[view]();
+  byId[view] ? lessonPage(byId[view]) : ({ playground: playPage, progress: progressPage, review: reviewPage, placement: placementPage, path: () => pathPage(level || nowLevel()) })[view]();
 };
 addEventListener("hashchange", () => { if (location.hash === "#main") return; render(); scrollTo(0, 0); main.focus({ preventScroll: true }); });
 addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { clearTimeout(timer); push(); } });

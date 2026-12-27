@@ -7,7 +7,7 @@ const root = new URL("../", import.meta.url);
 const html = readFileSync(new URL("index.html", root), "utf8");
 const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]).filter(f => f !== "app.js");
 globalThis.document = { baseURI: "http://localhost/" };
-const { COURSE, HARNESS, packsFor, Git } = new Function(scripts.map(f => readFileSync(new URL(f, root), "utf8")).join("\n") + "\nreturn { COURSE, HARNESS, packsFor, Git: typeof Git === 'undefined' ? null : Git };")();
+const { COURSE, HARNESS, packsFor, Git, PLACEMENT } = new Function(scripts.map(f => readFileSync(new URL(f, root), "utf8")).join("\n") + "\nreturn { COURSE, HARNESS, packsFor, Git: typeof Git === 'undefined' ? null : Git, PLACEMENT };")();
 
 const py = await loadPyodide();
 py.runPython(HARNESS);
@@ -25,7 +25,7 @@ const only = process.argv[2] && Number(process.argv[2]);   // npm test -- 3 chec
 const problems = [], ids = new Set();
 const fail = (...a) => problems.push(a.join(" "));
 let solved = 0, asked = 0;
-const pages = new Set(["path", "playground", "progress", "review", "beginner", "advanced-beginner", "intermediate", "advanced", "expert"]);   // names app.js uses in the address
+const pages = new Set(["path", "playground", "progress", "review", "placement", "beginner", "advanced-beginner", "intermediate", "advanced", "expert"]);   // names app.js uses in the address
 for (const l of COURSE) {
   if (pages.has(l.id)) fail("this id is taken already:", l.id);
   pages.add(l.id);
@@ -50,6 +50,13 @@ for (const l of COURSE) {
     solved++;
   }
   for (const q of l.quiz || []) { asked++; if (q.a[q.c] === undefined) fail(l.id, "quiz answer missing:", q.q); }
+}
+for (const q of only ? [] : PLACEMENT) {
+  if (!COURSE.some(l => l.id === q.lesson && l.quiz)) fail("placement test: unknown lesson", q.lesson);
+  if (q.a[q.c] === undefined) fail("placement test: answer missing:", q.lesson);
+  if (!q.prints) continue;
+  const out = run(q.code, "run").parts.map(p => p[1]).join("").trim();
+  if (out !== q.a[q.c]) fail("placement test:", q.lesson, "prints", JSON.stringify(out), "and not", JSON.stringify(q.a[q.c]));
 }
 console.log(`${COURSE.length} lessons and projects, ${solved} exercises, ${asked} quiz questions`);
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }

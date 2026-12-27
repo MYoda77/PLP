@@ -3,6 +3,7 @@
 A static web app: no build step and no server code. Serve this folder with any web server (`python3 -m http.server`) and open it.
 
 - `course.js`, `course-2.js`, `projects.js`: the Beginner level. `level-2.js`, `projects-2.js`: the Advanced beginner level. `level-3.js`, `projects-3.js`: the Intermediate level. `level-4.js`, `projects-4.js`: the Advanced level. `level-5.js`, `projects-5.js`: the Expert level.
+- `placement.js`: the questions of the placement test.
   Add content here. Keep existing ids and the order of quiz questions, because saved progress refers to them.
 - `git.js`: the pretend Git behind the practice terminal.
 - `python.js`: runs learners' code in a worker with Pyodide, records steps, runs checks.
